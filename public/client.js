@@ -498,6 +498,7 @@ function showLobbyError(msg) {
 function enterRoom(code) {
   const normalizedCode = String(code || '').trim().toUpperCase();
   if (!normalizedCode) return;
+  resetTableToastBaseline();
   activeRoomCode = normalizedCode;
   roomConnectionReady = socket.connected;
   hideRaisePanel();
@@ -542,6 +543,7 @@ const roomRecovery = createRoomRecovery({
     return { code: last.code, name: last.name, token: storedToken()[`${last.code}_${last.name}`] };
   },
   onChange: (status, detail) => {
+    if (status === 'offline' || status === 'restoring') resetTableToastBaseline();
     roomConnectionReady = false;
     connOverlay.classList.remove('hidden');
     setConnState(status === 'restoring' ? '正在恢复牌局…' : status === 'offline' ? '连接断开，正在重连…' : '暂时无法恢复牌局', detail, status !== 'restoring');
@@ -589,9 +591,15 @@ function copyText(text) {
     return Promise.resolve(ok);
   } catch { return Promise.resolve(false); }
 }
+const copyFlashTimers = new WeakMap();
 function flashCopied(btn, ok) {
+  if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+  clearTimeout(copyFlashTimers.get(btn));
   btn.textContent = ok ? '已复制' : '请手动复制';
-  setTimeout(() => (btn.textContent = btn.dataset.label || '复制'), 1200);
+  copyFlashTimers.set(btn, setTimeout(() => {
+    btn.textContent = btn.dataset.label;
+    copyFlashTimers.delete(btn);
+  }, 1200));
 }
 document.getElementById('btn-copy-code').onclick = () => {
   const code = state?.code || '';
@@ -631,9 +639,17 @@ leaveBtn.onclick = () => {
   activeRoomCode = '';
   hideRaisePanel();
   connOverlay.classList.add('hidden');
-  socket.emit('leave_room');
-  // 现有 leave_room 协议没有 ack；留出发送窗口后回大厅，并以定时跳转兜底。
-  setTimeout(() => location.replace(location.pathname), 300);
+  let finished = false;
+  let fallbackTimer;
+  const finishLeave = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(fallbackTimer);
+    location.replace(location.pathname);
+  };
+  if (!socket.connected) { finishLeave(); return; }
+  fallbackTimer = setTimeout(finishLeave, 1500);
+  socket.emit('leave_room', null, finishLeave);
 };
 
 // 开始游戏（仅房主在等待阶段且人数 >= 2 时显示）
@@ -735,8 +751,9 @@ socket.on('state', (s) => {
   if (state && state.stage === 'handover' && s.stage !== 'handover') resultDetailOpen = false;
   state = s;
   mySeat = s.youSeat;
-  render();
+  // 恢复入房会清空旧基线，随后渲染的首帧建立新基线。
   roomRecovery.acceptState(s);
+  render();
   if (autoClosedResult) {
     const returnFocus = resultReturnFocus;
     resultReturnFocus = null;
@@ -759,6 +776,7 @@ socket.on('connect', () => {
 });
 socket.on('disconnect', () => {
   roomConnectionReady = false;
+  resetTableToastBaseline();
   roomRecovery.cancel();
   actionDelivery.cancel();
   if (!activeRoomCode || document.getElementById('game').classList.contains('hidden')) {
@@ -821,6 +839,18 @@ let lastTurnKey = '';
 let lastResultKey = '';
 let prevPot = null;
 let prevCurrentBet = null;
+let prevHandNumber = null;
+let prevStage = null;
+let prevRoomCode = '';
+
+function resetTableToastBaseline() {
+  prevRoomCode = '';
+  prevHandNumber = null;
+  prevStage = null;
+  prevCurrentBet = null;
+  prevPot = null;
+}
+
 let turnCountdownTimer = null;
 let turnCountdownDeadline = 0;
 const monoNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -874,13 +904,18 @@ function renderTableInfo() {
   potEl.textContent = state.pot;
   prevPot = state.pot;
   document.getElementById('stage-label').textContent = stageText;
-  // 有人加注：桌心短暂 toast（含加注者昵称）
-  if (prevCurrentBet !== null && state.currentBet > prevCurrentBet &&
+  // 只在同房、同一手、同一条街内提示下注或加注。
+  if (prevRoomCode === state.code && prevHandNumber === state.handNumber && prevStage === state.stage &&
+      prevCurrentBet !== null && state.currentBet > prevCurrentBet &&
       ['preflop', 'flop', 'turn', 'river'].includes(state.stage)) {
     const raiser = state.players.find((p) => p.roundBet === state.currentBet);
-    showToast(raiser ? `${raiser.name} 加注到 ${state.currentBet}` : `当前下注 ${state.currentBet}`);
+    const action = prevCurrentBet === 0 ? '下注' : '加注到';
+    showToast(raiser ? `${raiser.name} ${action} ${state.currentBet}` : `当前下注 ${state.currentBet}`);
   }
   prevCurrentBet = state.currentBet;
+  prevHandNumber = state.handNumber;
+  prevStage = state.stage;
+  prevRoomCode = state.code;
   // 房管设置入口：仅房主且在等待阶段可见（旧服务端无 isHost，自动隐藏）
   const settingsBtn = document.getElementById('btn-settings');
   if (settingsBtn) {
@@ -1105,9 +1140,8 @@ function renderHeroSeat(me) {
 
 /** 下注筹码定位（归属优先，运行时 DOM 实测，任何断点自适应）：
  *  1. 锚点 = 自家席位卡边缘，沿"席位→桌心"方向短距离伸出（归属第一线索）；
- *  2. 与桌心中央区（stage-label/pot/公共牌）、其他席位卡、自家卡、桌界冲突时，
- *     只沿该轴回退到第一个可行点，绝不横向漂到其他席位的方位区；
- *  3. 轴上无解（卡与中央区之间放不下）则贴卡上/下/左/右沿（仍在自家席位半侧）；
+ *  2. 沿该轴优先避开中央区、席位、踢出按钮和已摆放的圆片；
+ *  3. 轴上放不下则沿自家卡四边寻找空位；
  *  4. 圆片带席位色描边（--a1-seat-N，a1-foundation.css 追加 tokens）作为
  *     与位置无关的第二归属线索。
  *  几何参数的模型级回归见 test/geometry-check.js（校准基准见其头注释）。 */
@@ -1121,20 +1155,29 @@ function renderBets() {
   const wrapRect = readRect(wrap);
   if (!tableRect.width) return;
 
-  // 障碍：桌心中央区三件套 + 全部席位卡（含 hero；自家卡单独判定不压数字）
-  const obstacles = ['stage-label', 'pot-display', 'community']
-    .map((id) => document.getElementById(id))
-    .filter((el) => el && !el.classList.contains('hidden'))
-    .map(readRect);
+  // 中央区允许轻擦，踢出按钮周围保留点击空间。
+  const obstacles = [];
+  for (const [id, penalty] of [['stage-label', 3], ['pot-display', 6], ['community', 10]]) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) obstacles.push({ rect: readRect(el), margin: 2, penalty });
+  }
   const seatRects = new Map();
   document.querySelectorAll('#seats .seat').forEach((el) => {
     const card = el.querySelector('.seat-card');
     if (card && el.dataset.seat) seatRects.set(Number(el.dataset.seat), readRect(card));
+    if (typeof Element !== 'undefined' && el instanceof Element) {
+      const kick = el.querySelector('.kick-btn');
+      if (kick && getComputedStyle(kick).visibility === 'visible') {
+        const rect = readRect(kick);
+        if (rect.width && rect.height) obstacles.push({ rect, margin: -3, penalty: 36 });
+      }
+    }
   });
   const heroCard = document.querySelector('#hero-seat .seat-card');
   if (heroCard && mySeat >= 0) seatRects.set(mySeat, readRect(heroCard));
 
   const overlaps = (r, o, m) => r.right > o.left + m && r.left < o.right - m && r.bottom > o.top + m && r.top < o.bottom - m;
+  const placedChips = [];
 
   state.players.forEach((p) => {
     if (!(p.roundBet > 0)) return;
@@ -1158,84 +1201,83 @@ function renderBets() {
     const vlen = Math.hypot(vx, vy) || 1;
     vx /= vlen; vy /= vlen;
 
-    // overlaps 的正 margin 缩小障碍（允许轻擦），负 margin 扩大障碍。
-    // 中央区沿边允许轻擦 2px；其他席位卡保留 3px 间距；
-    // 自家卡允许贴沿 4px（圆片底边擦到卡片边框，不遮昵称/筹码数字）。
+    const chipRect = (px, py) => ({ left: px - halfW, right: px + halfW, top: py - halfH, bottom: py + halfH });
+    // 其他席位和已放好的圆片保留 3px 间距，自家卡允许贴沿 4px。
     const blocked = (px, py) => {
-      const r = { left: px - halfW, right: px + halfW, top: py - halfH, bottom: py + halfH };
+      const r = chipRect(px, py);
       if (r.left < tableRect.left + 3 || r.right > tableRect.right - 3 ||
           r.top < tableRect.top + 3 || r.bottom > tableRect.bottom - 3) return true;
-      for (const o of obstacles) if (overlaps(r, o, 2)) return true;
+      for (const { rect, margin } of obstacles) if (overlaps(r, rect, margin)) return true;
+      for (const o of placedChips) if (overlaps(r, o, -3)) return true;
       for (const [seat, o] of seatRects) {
         if (seat === p.seat) continue;
         if (overlaps(r, o, -3)) return true; // 不压其他席位卡（避免归属混淆）
       }
-      // 不压自家卡文字区（允许 4px 边框轻擦）
-      if (r.right > selfRect.left + 4 && r.left < selfRect.right - 4 &&
-          r.bottom > selfRect.top + 4 && r.top < selfRect.bottom - 4) return true;
-      return false;
+      return overlaps(r, selfRect, 4);
     };
     const place = (px, py) => {
       // 搜索点是视口中的中心；样式是 #bets 内的左上角（不含牌桌边框）。
       chip.style.left = (px - wrapRect.left - halfW) + 'px';
       chip.style.top = (py - wrapRect.top - halfH) + 'px';
       chip.style.visibility = '';
+      placedChips.push(chipRect(px, py));
     };
 
     // 自己的席位在牌桌外的 Hero Dock。不能从 Hero 卡中心做有限距离搜索，
     // 否则在手机竖屏的大间距布局中搜索不到桌内点，最终会回退到手牌附近。
     // 固定优先放在桌面下沿内侧，既表达“来自自己”，也与底牌保持明显间隔。
-    if (p.seat === mySeat) {
-      const heroX = tableRect.left + tableRect.width / 2;
-      for (const ratio of [0.82, 0.78, 0.86, 0.74]) {
-        const heroY = tableRect.top + tableRect.height * ratio;
-        if (!blocked(heroX, heroY)) { place(heroX, heroY); return; }
-      }
-      place(heroX, tableRect.top + tableRect.height * 0.82);
-      return;
-    }
-
-    // 1) 沿"席位→桌心"轴：从贴卡缘向外找第一个可行点（最贴近自家席位）。
-    //    起始距离用卡矩形在轴上的投影半径（正上/正下席位远小于对角半径）。
-    const dMin = Math.abs(vx) * (selfRect.width / 2) + Math.abs(vy) * (selfRect.height / 2) + 2;
-    const dMax = Math.min(tableRect.width, tableRect.height) * 0.26;
-    for (let d = dMin; d <= dMax; d += 3) {
-      const px = cx + vx * d;
-      const py = cy + vy * d;
-      if (!blocked(px, py)) { place(px, py); return; }
-    }
-    // 2) 轴上无解：贴自家卡四沿（仍在本席位半侧），按桌心方向优先排序
+    const heroX = tableRect.left + tableRect.width / 2;
+    const heroY = tableRect.top + tableRect.height * 0.82;
+    const isHero = p.seat === mySeat;
+    // 轴上无解时贴自家卡四沿，Hero 优先桌面下沿。
     const offY = selfRect.height / 2 + halfH + 4;
     const offX = selfRect.width / 2 + halfW + 4;
-    const edges = [
-      [cx, cy + Math.sign(vy || 1) * offY],
-      [cx, cy - Math.sign(vy || 1) * offY],
-      [cx + offX, cy],
-      [cx - offX, cy],
-    ];
-    for (const [px, py] of edges) {
+    const candidates = isHero
+      ? [0.82, 0.78, 0.86, 0.74].map(ratio => [heroX, tableRect.top + tableRect.height * ratio])
+      : [
+        [cx, cy + Math.sign(vy || 1) * offY],
+        [cx, cy - Math.sign(vy || 1) * offY],
+        [cx + offX, cy],
+        [cx - offX, cy],
+      ];
+    if (!isHero) {
+      // 从席位边缘沿桌心方向寻找最近的可行点。
+      const dMin = Math.abs(vx) * (selfRect.width / 2) + Math.abs(vy) * (selfRect.height / 2) + 2;
+      const dMax = Math.min(tableRect.width, tableRect.height) * 0.26;
+      for (let d = dMin; d <= dMax; d += 3) {
+        const px = cx + vx * d;
+        const py = cy + vy * d;
+        if (!blocked(px, py)) { place(px, py); return; }
+      }
+    }
+    for (const [px, py] of candidates) {
       if (!blocked(px, py)) { place(px, py); return; }
     }
-    // 3) 极度拥挤（矮桌/满员，如 320×568 六人顶部席位）：四沿按压盖代价取最小——
-    //    community 10 / 他卡 8 / pot 6 / label 3 / 自家卡 2 / 出界禁选；
-    //    此类位置的归属由席位色描边兜底。
+    // 沿同一边缘小幅平移，给长标签和相邻圆片腾出空间。
+    const shifted = candidates.flatMap(([x, y], index) => {
+      const alongX = isHero || index < 2;
+      const span = alongX ? selfRect.width : selfRect.height;
+      return [-0.25, 0.25, -0.5, 0.5].map(ratio => alongX ? [x + span * ratio, y] : [x, y + span * ratio]);
+    });
+    for (const [px, py] of shifted) {
+      if (!blocked(px, py)) { place(px, py); return; }
+    }
+    // 极度拥挤时，按压盖代价在候选点里选，优先保住按钮和已经放好的圆片。
     let best = null;
     let bestScore = Infinity;
-    for (const [px, py] of edges) {
-      const r = { left: px - halfW, right: px + halfW, top: py - halfH, bottom: py + halfH };
+    for (const [px, py] of [...candidates, ...shifted]) {
+      const r = chipRect(px, py);
       if (r.left < tableRect.left || r.right > tableRect.right ||
           r.top < tableRect.top || r.bottom > tableRect.bottom) continue;
-      let s = 2; // 贴自家卡
-      obstacles.forEach((o, i) => {
-        if (overlaps(r, o, 0)) s += [3, 6, 10][i] || 5; // [label, pot, community]
-      });
+      let s = 0;
+      for (const { rect, penalty } of obstacles) if (overlaps(r, rect, 0)) s += penalty;
+      for (const o of placedChips) if (overlaps(r, o, -3)) s += 30;
       for (const [seat, o] of seatRects) {
         if (seat !== p.seat && overlaps(r, o, 0)) s += 8;
       }
       if (s < bestScore) { bestScore = s; best = [px, py]; }
     }
-    if (best) place(best[0], best[1]);
-    else place(cx, cy);
+    place(...(best || (isHero ? [heroX, heroY] : [cx, cy])));
   });
 }
 

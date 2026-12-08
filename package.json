@@ -14,6 +14,7 @@
     "test:session-panel": "node test/session-panel.test.js",
     "test:mobile-view": "node test/mobile-view.test.js",
     "test:geometry": "node test/geometry-check.js",
+    "test:polish": "node test/assets-and-ui-polish.test.js",
     "test:show-cards": "node test/show-cards.test.js",
     "test:identity": "node test/identity.test.js",
     "test:friends": "node test/friends.test.js",

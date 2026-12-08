@@ -237,12 +237,25 @@ const renderBody = source.slice(source.indexOf('function render() {'),source.ind
 assert(renderBody.indexOf('renderBets();') > renderBody.indexOf('renderSquid();'), '操作区/冻结提示完成后才能测量下注');
 const renderSource = source.slice(source.indexOf('function renderBets() {'), source.indexOf('// 视口变化后按新布局重新定位'));
 const samples = require('./fixtures/bet-dom.json');
-function runMeasured(sample, dy = 0, forceFallback = false, width = 40) {
+function runMeasured(sample, { dy = 0, forceFallback = false, width = 40, kickButtons } = {}) {
   const shifted = r => ({ ...r, top:r.top + dy, bottom:r.bottom + dy });
   const table = shifted(sample.table), origin = shifted(sample.wrap);
   const cards = sample.seats.map(s => ({seat:s.seat, rect:shifted(s.rect)}));
   const chips = [];
   const element = r => ({getBoundingClientRect:() => r, classList:{contains:() => false}});
+  class Element {
+    constructor({ seat, rect }) {
+      this.dataset = { seat: String(seat) };
+      this.card = element(rect);
+      const kick = kickButtons.get(seat);
+      this.kick = kick ? { ...element(shifted(kick.rect)), visibility: kick.visibility } : null;
+    }
+    querySelector(selector) {
+      if (selector === '.seat-card') return this.card;
+      if (selector === '.kick-btn') return this.kick;
+      return null;
+    }
+  }
   const wrap = {getBoundingClientRect:() => origin, appendChild:c => chips.push(c), innerHTML:''};
   const doc = {
     getElementById(id) {
@@ -251,16 +264,38 @@ function runMeasured(sample, dy = 0, forceFallback = false, width = 40) {
       const o = sample.obstacles.find(o => o.id === id);
       return o ? element(forceFallback ? table : shifted(o.rect)) : null;
     },
-    querySelectorAll:() => cards.map(c => ({dataset:{seat:String(c.seat)},querySelector:() => element(c.rect)})),
+    querySelectorAll:() => cards.map(c => kickButtons ? new Element(c) : ({dataset:{seat:String(c.seat)},querySelector:() => element(c.rect)})),
     querySelector:() => element(shifted(sample.hero)),
     createElement:() => ({style:{setProperty(){}},offsetWidth:width,offsetHeight:18}),
   };
   const context = { document:doc, mySeat:0, state:{stage:'preflop',players:Array.from({length:6},(_,seat)=>({seat,roundBet:20}))} };
+  if (kickButtons) {
+    context.Element = Element;
+    context.getComputedStyle = (el) => ({ visibility: el.visibility });
+  }
   vm.runInNewContext(renderSource + '\nrenderBets();', context);
   return {table,cards,chips:chips.map((c,seat) => ({seat,left:origin.left+parseFloat(c.style.left),top:origin.top+parseFloat(c.style.top),width,height:18}))};
 }
+
+function rectanglesOverlap(a, b, gap = 0) {
+  return a.left + a.width + gap > b.left && a.left < b.right + gap &&
+    a.top + a.height + gap > b.top && a.top < b.bottom + gap;
+}
+
+function assertSeparatedChips(chips, gap) {
+  assert.equal(chips.length, 6);
+  for (const [i, chip] of chips.entries()) {
+    assert(Number.isFinite(chip.left) && Number.isFinite(chip.top), `席位 ${chip.seat} 的圆片未定位`);
+    for (const other of chips.slice(0, i)) {
+      const rect = { ...other, right: other.left + other.width, bottom: other.top + other.height };
+      assert(!rectanglesOverlap(chip, rect, gap - 1e-6), `席位 ${chip.seat} 与 ${other.seat} 的圆片间距不足 ${gap}px`);
+    }
+  }
+}
+
 for (const sample of samples) {
   const actual = runMeasured(sample);
+  assertSeparatedChips(actual.chips, 3);
   for (const c of actual.chips) {
     assert(c.left >= actual.table.left && c.left+c.width <= actual.table.right, '下注横向出桌');
     assert(c.top >= actual.table.top && c.top+c.height <= actual.table.bottom, '下注纵向出桌');
@@ -270,10 +305,36 @@ for (const sample of samples) {
       assert(!(c.left+c.width>s.rect.left+inset && c.left<s.rect.right-inset && c.top+c.height>s.rect.top+inset && c.top<s.rect.bottom-inset), `下注压席位${s.seat}`);
     }
   }
-  for (const width of [40,56]) {
-    const base = runMeasured(sample,0,true,width);
-    const moved = runMeasured(sample,700,true,width);
+  assertSeparatedChips(runMeasured(sample, { width: 56 }).chips, 3);
+  for (const width of [40, 56]) {
+    const base = runMeasured(sample, { forceFallback: true, width });
+    assertSeparatedChips(base.chips, 3);
+    const moved = runMeasured(sample, { dy: 700, forceFallback: true, width });
     moved.chips.forEach((c,i)=>assert(Math.abs(c.left-base.chips[i].left)<0.001 && Math.abs(c.top-700-base.chips[i].top)<0.001,'fallback必须使用同一视口坐标系'));
   }
 }
-console.log('PASS 实测DOM夹具：生产renderBets中心换算、边框原点、fallback平移一致性（含长标签）');
+
+// 按移动端样式把按钮放到座位右下角。竖屏顶部按钮恰好和原始落点冲突。
+const kickRectFor = (card) => ({
+  top: card.bottom - 6, bottom: card.bottom + 9,
+  left: card.right - 36, right: card.right - 2, width: 34, height: 15,
+});
+const portrait = samples.find(sample => sample.viewport.width === 375);
+const topKick = kickRectFor(portrait.seats.find(seat => seat.seat === 3).rect);
+const hiddenKick = new Map([[3, { rect: topKick, visibility: 'hidden' }]]);
+assert(rectanglesOverlap(runMeasured(portrait, { kickButtons: hiddenKick }).chips[3], topKick),
+  '夹具的隐藏按钮应位于默认圆片路径上');
+
+for (const sample of samples) {
+  const kickButtons = new Map(sample.seats.map(({ seat, rect }) => [seat, { rect: kickRectFor(rect), visibility: 'visible' }]));
+  for (const width of [40, 56]) {
+    const { chips } = runMeasured(sample, { width, kickButtons });
+    assertSeparatedChips(chips, 3);
+    for (const chip of chips) {
+      for (const [seat, { rect }] of kickButtons) {
+        assert(!rectanglesOverlap(chip, rect), `席位 ${chip.seat} 的圆片压住席位 ${seat} 的踢出按钮`);
+      }
+    }
+  }
+}
+console.log('PASS 实测DOM夹具：圆片间距、踢出按钮避让、边框原点及拥挤时的平移一致性');

@@ -46,12 +46,17 @@ app.get('/healthz', (req, res) => {
   res.json({ status: 'ok' });
 });
 
-// 静态资源禁用强缓存：客户端 js/css/index 更新后，浏览器刷新即可拿到最新版，
-// 避免"新 client.js + 旧 index.html"混搭导致渲染崩溃（座位全消失等）
-app.use(express.static(path.join(__dirname, 'public'), {
+// 素材缓存一天。HTML、JS 和 CSS 每次重新验证，避免部署后混用不同版本。
+const publicDir = path.join(__dirname, 'public');
+const assetsDir = path.join(publicDir, 'assets');
+app.use(express.static(publicDir, {
   etag: true,
   lastModified: true,
-  setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
+  setHeaders: (res, filePath) => {
+    const relativePath = path.relative(assetsDir, filePath);
+    const isAsset = relativePath.split(path.sep)[0] !== '..' && !path.isAbsolute(relativePath);
+    res.setHeader('Cache-Control', isAsset ? 'public, max-age=86400' : 'no-cache');
+  },
 }));
 
 // ---------------- 常量 ----------------
