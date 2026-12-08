@@ -133,17 +133,21 @@ assert.equal(parseCreate({name:'甲',mode:'tournament'}).settings.rebuyAllowed,f
   const reconnected=await open();await ok(reconnected,'join_room',{code:orr.code,name:'乙',token:otoken});
   assert.equal(op.connected,true);assert.equal(op.tournamentOfflineTimer,null);
 
-  // 升盲超过筹码：双方全押和小盲全押且大盲无需跟注时自动发完；大盲短全押仍需小盲决定跟注。
-  for(const stacks of [[50,50],[300,50],[50,300]]){
+  // 双方全押或仍能行动的一方已覆盖对手时自动发完；短大盲超过小盲时只跟实际差额。
+  for(const stacks of [[50,50],[300,50],[50,300],[120,300]]){
     const b=await table(2),br=b.room;await ok(b.ss[0],'start_game');await pause(b.ss[0],true);await foldTo(br,'甲');
     br.players.forEach((p,i)=>{p.chips=stacks[i];});br.economyTotal=stacks[0]+stacks[1];
     br.tournament.startAt=Date.now()-3*300000-1000;
     await pause(b.ss[0],false);await ok(b.ss[0],'next_hand');
-    if(stacks[0]===50&&stacks[1]===300){
-      assert.equal(br.stage,'preflop');assert.equal(br.turnSeat,1,'短大盲时小盲仍需决定是否跟注');
+    if(stacks[0]===120){
+      assert.equal(br.stage,'preflop');assert.equal(br.turnSeat,1,'短大盲超过小盲时仍需表态');
+      assert.equal(br.currentBet,120);assert.equal(br.players[1].roundBet,80);
       await ok(b.ss[1],'action',{type:'call'});
+      assert.equal(br.players[1].totalBet,120);
+      assert.equal(br.results.actions.find(a=>a.label==='跟注 40')?.amount,40);
     }
     assert.equal(br.stage,'handover','无人需要决定时必须自动完成本手');
+    assert.equal(br.community.length,5);
     assert.equal(br.turnSeat,-1);assert.equal(br.players.reduce((sum,p)=>sum+p.chips,0),br.economyTotal);
     assert.ok(br.tournament.status==='finished'||br.nextHandTimer,'冠军或下一手应明确推进');
   }

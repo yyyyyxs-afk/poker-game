@@ -744,25 +744,20 @@ async function runHandoverDealerTailRemoval(mode) {
 // ---------- 场景 3a：断线保护窗口（不瞬间弃牌 → 窗口后自动弃牌 → 重连恢复座位） ----------
 async function runGraceScenario() {
   const fail = (msg) => { throw new Error(msg); };
-  const actionErrorRef = { err: null };
   const { clients, states, code, tokens } = await setupTable(2, fail);
 
-  // 等 乙 成为行动者后立刻断开（模拟手机切后台/断网）。
-  // 期间顺带驱动甲立即过牌/跟注，否则甲要等 45 秒超时才轮到乙
-  const midHand = (s) => !!s && ['preflop', 'flop', 'turn', 'river'].includes(s.stage);
+  // 甲先加注，让乙在需要补齐下注时断线，以验证超时自动弃牌。
+  assert.ok(await waitUntil(() => {
+    const s = states[0];
+    return s && s.stage === 'preflop' && s.turnSeat === s.youSeat;
+  }, 5000, 80), '翻牌前未轮到甲行动');
+  await emit(clients[0], 'action', { type: 'raise', amount: 500 });
   const yiActing = await waitUntil(() => {
-    const s0 = states[0];
-    if (midHand(s0) && s0.turnSeat === s0.youSeat) {
-      const jia = s0.players[s0.youSeat];
-      if (jia && !jia.folded) {
-        const toCall = s0.currentBet - jia.roundBet;
-        clients[0].emit('action', { type: toCall <= 0 ? 'check' : 'call' }, () => {});
-      }
-    }
-    const s1 = states[1];
-    return midHand(s1) && s1.turnSeat === s1.youSeat;
-  }, 20000, 80);
-  assert.ok(yiActing, '20 秒内未等到乙行动');
+    const s = states[1];
+    return s && s.stage === 'preflop' && s.turnSeat === s.youSeat
+      && s.currentBet > s.players[s.youSeat].roundBet;
+  }, 5000, 80);
+  assert.ok(yiActing, '加注后未轮到乙跟注');
   const seatOfYi = states[1].youSeat;
   clients[1].disconnect();
   console.log('  ✓ 行动中乙断线（保护窗口开始）');
@@ -774,13 +769,12 @@ async function runGraceScenario() {
   console.log('  ✓ 保护窗口内未被判负（未瞬间弃牌）');
 
   // 窗口（8 秒）过后：乙被自动弃牌，牌局继续推进
-  const foldedOrEnded = await waitUntil(() => {
+  const foldedAndEnded = await waitUntil(() => {
     const s = states[0];
-    if (!s) return false;
-    const p = s.players.find((q) => q.seat === seatOfYi);
-    return (p && p.folded) || s.stage === 'handover' || s.stage === 'showdown';
+    return s && s.players[seatOfYi].folded && s.stage === 'handover' && s.results?.forfeit;
   }, 15000, 200);
-  assert.ok(foldedOrEnded, '保护窗口过后未自动弃牌（牌局可能卡死）');
+  assert.ok(foldedAndEnded, '保护窗口过后未自动弃牌并结算');
+  assert.strictEqual(states[0].results.pots[0].winners[0].seat, states[0].youSeat);
   console.log('  ✓ 保护窗口过后自动弃牌，牌局继续');
 
   // 重连恢复座位

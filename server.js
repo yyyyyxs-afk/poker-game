@@ -254,8 +254,32 @@ function addLog(room, msg) {
   if (room.logs.length > 40) room.logs.shift();
 }
 
-function canAct(p) {
-  return p && !p.left && !p.folded && !p.allIn && (p.connected || p.tournamentIndex != null) && p.chips > 0 && p.inHand && !p.sittingOut;
+function canRemainInQueue(p) {
+  return Boolean(p && !p.left && !p.folded && !p.allIn && p.chips > 0 && p.inHand && !p.sittingOut);
+}
+
+function canManuallyAct(p) {
+  return canRemainInQueue(p) && p.connected;
+}
+
+function reconcileSoleActor(room) {
+  if (!['preflop', 'flop', 'turn', 'river'].includes(room.stage)) return false;
+  const actors = room.players.filter(canRemainInQueue);
+  if (actors.length !== 1) return false;
+
+  const sole = actors[0];
+  const opponents = room.players.filter((p) => p && p.inHand && !p.folded && p !== sole);
+  if (opponents.length === 0) return false;
+  const maxOtherBet = Math.max(0, ...opponents.map((p) => p.roundBet));
+  if (sole.roundBet < maxOtherBet) {
+    room.currentBet = Math.min(room.currentBet, maxOtherBet);
+    return false;
+  }
+
+  room.queue = [];
+  setTurn(room, -1);
+  nextStreet(room);
+  return true;
 }
 
 /**
@@ -265,7 +289,7 @@ function canAct(p) {
  * - 多个不足额全押累计达到其上次面对的完整最小加注幅度：恢复加注权。
  */
 function canRaise(room, p) {
-  if (!canAct(p)) return false;
+  if (!canRemainInQueue(p)) return false;
   if (!Number.isFinite(p.actedBet) || !Number.isFinite(p.actedMinRaise)) return true;
   return room.currentBet - p.actedBet >= p.actedMinRaise;
 }
@@ -413,7 +437,7 @@ function startHand(room) {
   // 盲注位：单挑时庄家是小盲；多人时庄家下一位小盲、再下一位大盲
   const n = room.players.length;
   let sbSeat, bbSeat;
-  if (room.tournament ? playable.length === 2 : n === 2) {
+  if (playable.length === 2) {
     sbSeat = room.dealerSeat;
     bbSeat = nextSeat(room, sbSeat, isPlayable);
   } else {
@@ -443,11 +467,8 @@ function startHand(room) {
   );
   sbP.isSB = true; bbP.isBB = true;
 
-  const actors=room.players.filter(canAct);
-  if(room.tournament&&actors.length===1&&actors[0].roundBet>=room.currentBet){
-    // 对手盲注已全押且唯一可行动者无需跟注时，没有可供对手回应的下注。
-    setTurn(room,-1); nextStreet(room);
-  }else buildQueueFrom(room, nextSeat(room, bbSeat, canAct));
+  if (reconcileSoleActor(room)) return;
+  buildQueueFrom(room, nextSeat(room, bbSeat, canRemainInQueue));
 
   broadcast(room);
   armTurnTimer(room);
@@ -460,7 +481,7 @@ function buildQueueFrom(room, firstSeat) {
   if (idx < 0) { room.queue = []; setTurn(room, -1); nextStreet(room); return; }
   for (let i = 0; i < n; i++) {
     const s = (firstSeat + i) % n;
-    if (canAct(room.players[s])) q.push(s);
+    if (canRemainInQueue(room.players[s])) q.push(s);
   }
   void idx;
   room.queue = q;
@@ -478,6 +499,7 @@ function streetBetsToPot(room) {
 }
 
 function nextStreet(room) {
+  room.preGrace = null;
   room.players.forEach((p) => {
     if (!p) return;
     p.roundBet = 0;
@@ -513,10 +535,10 @@ function nextStreet(room) {
     (room.stage !== 'preflop' ? `：${room.community.map(cardText).join(' ')}` : ''));
 
   // 若能行动的玩家不足 2 人（全押局面），自动连续发完到摊牌
-  const actors = room.players.filter(canAct).length;
+  const actors = room.players.filter(canRemainInQueue).length;
   if (actors < 2) { nextStreet(room); return; }
 
-  buildQueueFrom(room, nextSeat(room, room.dealerSeat, canAct));
+  buildQueueFrom(room, nextSeat(room, room.dealerSeat, canRemainInQueue));
 }
 
 function newDeckPop3(room) {
@@ -534,12 +556,9 @@ function cardText(c) {
 
 function applyAction(room, seat, action, amount, opts = {}) {
   const p = room.players[seat];
-  // auto=服务端超时/断线保护窗口触发的自动动作：允许对已断线玩家执行，
-  // 否则 canAct 的 connected 要求会让"断线超时自动弃牌"永远被拒、牌局卡死
-  const actable = p && room.turnSeat === seat &&
-    (opts.auto
-      ? (!p.folded && !p.allIn && p.inHand && p.chips > 0)
-      : canAct(p));
+  // 断线玩家仍保留队列资格，由保护窗口触发自动动作。
+  const actable = room.turnSeat === seat &&
+    (opts.auto ? canRemainInQueue(p) : canManuallyAct(p));
   if (!actable) return { ok: false, err: '还没轮到你行动' };
 
   switch (action) {
@@ -601,7 +620,7 @@ function applyAction(room, seat, action, amount, opts = {}) {
         room.queue = [];
         for (let i = 1; i <= n; i++) {
           const s = (seat + i) % n;
-          if (canAct(room.players[s])) room.queue.push(s);
+          if (canRemainInQueue(room.players[s])) room.queue.push(s);
         }
       } else {
         // target <= currentBet：只有全押跟注（押上全部筹码）才允许，
@@ -620,22 +639,41 @@ function applyAction(room, seat, action, amount, opts = {}) {
       return { ok: false, err: '未知操作' };
   }
 
+  if (room.preGrace?.seat === seat) room.preGrace = null;
   consumeQueueAndAdvance(room, seat);
   broadcast(room);
   return { ok: true };
+}
+
+function advanceAfterSeatRemoval(room, seats) {
+  const removed = Array.isArray(seats) ? seats : [seats];
+  const oldTurn = room.turnSeat;
+  room.queue = room.queue.filter((seat) => !removed.includes(seat));
+  if (reconcileSoleActor(room)) return;
+
+  const alive = room.players.filter((p) => p && p.inHand && !p.folded).length;
+  if (alive <= 1 || removed.includes(oldTurn) || oldTurn < 0 || room.queue.length === 0) {
+    consumeQueueAndAdvance(room, -1);
+  }
+}
+
+function refundHandWithoutWinner(room) {
+  streetBetsToPot(room);
+  const refunds = room.players.filter((p) => p && p.totalBet > 0)
+    .map((p) => ({ name: p.name, amount: p.totalBet }));
+  room.players.forEach((p) => { if (p) p.chips += p.totalBet || 0; });
+  room.results = { pots: [{ amount: room.pot, winners: [] }], forfeit: false, noWinner: true, refunds };
+  addLog(room, '本手无有效玩家，投入筹码退回各自账户');
+  endHand(room);
 }
 
 function consumeQueueAndAdvance(room, actedSeat) {
   room.queue = room.queue.filter((s) => s !== actedSeat);
   const alive = room.players.filter((p) => p && !p.folded && p.inHand);
 
-  if(alive.length===0&&room.tournament){
-    streetBetsToPot(room);
-    const refunds=room.players.filter(p=>p&&p.totalBet>0).map(p=>({name:p.name,amount:p.totalBet}));
-    room.players.forEach(p=>{if(p)p.chips+=p.totalBet||0;});
-    room.results={pots:[{amount:room.pot,winners:[]}],forfeit:false,noWinner:true,refunds};
-    addLog(room,'本手无有效玩家，投入筹码退回各自账户');
-    endHand(room); return;
+  if (alive.length === 0 && room.tournament) {
+    refundHandWithoutWinner(room);
+    return;
   }
 
   if (alive.length === 1) {
@@ -662,6 +700,7 @@ function consumeQueueAndAdvance(room, actedSeat) {
     setTurn(room, -1);
     nextStreet(room);
   } else {
+    if (alive.length > 1 && reconcileSoleActor(room)) return;
     setTurn(room, room.queue[0]);
   }
 }
@@ -674,20 +713,21 @@ function computePots(room) {
     .filter((c) => c.amt > 0);
   const pots = [];
   while (contrib.some((c) => c.amt > 0)) {
-    const lvl = Math.min(...contrib.filter((c) => c.amt > 0).map((c) => c.amt));
-    let amount = 0;
+    const layer = contrib.filter((c) => c.amt > 0);
+    const lvl = Math.min(...layer.map((c) => c.amt));
+    const amount = layer.length * lvl;
     const eligible = [];
-    for (const c of contrib) {
-      if (c.amt >= lvl) {
-        amount += lvl;
-        c.amt -= lvl;
-        if (!c.p.folded) eligible.push(c.seat);
-      } else if (c.amt > 0) {
-        amount += c.amt;
-        c.amt = 0;
-      }
+    for (const c of layer) {
+      c.amt -= lvl;
+      if (!c.p.folded) eligible.push(c.seat);
     }
-    if (amount > 0) pots.push({ amount, eligible });
+    if (eligible.length === 0 && pots.length > 0) {
+      const prev = pots[pots.length - 1];
+      prev.amount += amount;
+      prev.contributors = Math.max(prev.contributors, 2);
+    } else {
+      pots.push({ amount, eligible, contributors: layer.length });
+    }
   }
   return pots;
 }
@@ -727,15 +767,18 @@ function awardPot(room, amount, winners) {
 }
 
 function showdown(room) {
-  room.stage = 'showdown';
-  room.revealed = true;
-  streetBetsToPot(room);
-  clearTurnTimer(room);
-
   const aliveSeats = room.players
     .map((p, seat) => ({ p, seat }))
     .filter((x) => x.p && !x.p.folded && x.p.inHand)
     .map((x) => x.seat);
+  if (aliveSeats.length === 0) {
+    refundHandWithoutWinner(room);
+    return;
+  }
+  room.stage = 'showdown';
+  room.revealed = true;
+  streetBetsToPot(room);
+  clearTurnTimer(room);
 
   const evals = {};
   for (const seat of aliveSeats) {
@@ -744,23 +787,24 @@ function showdown(room) {
   }
 
   const pots = computePots(room);
+  const wonNames = new Set();
   const potResults = [];
-  for (const pot of pots) {
-    const eligibleAlive = pot.eligible.filter((s) => aliveSeats.includes(s));
-    let winners;
-    if (eligibleAlive.length === 0) {
-      // 极端情况：该层只有弃牌者投入（理论少见），归给主池赢家
-      winners = aliveSeats;
-    } else {
-      let bestScore = null;
-      for (const s of eligibleAlive) {
-        if (!bestScore || cmpScore(evals[s].score, bestScore) > 0) bestScore = evals[s].score;
-      }
-      winners = eligibleAlive.filter((s) => cmpScore(evals[s].score, bestScore) === 0);
+  for (const { amount, eligible, contributors } of pots) {
+    const eligibleAlive = eligible.filter((s) => aliveSeats.includes(s));
+    // 没有符合本池资格的存活玩家时，仍按牌力决定赢家。
+    const contenders = eligibleAlive.length ? eligibleAlive : aliveSeats;
+    let bestScore = null;
+    for (const s of contenders) {
+      if (!bestScore || cmpScore(evals[s].score, bestScore) > 0) bestScore = evals[s].score;
     }
-    const awards = awardPot(room, pot.amount, winners);
+    const winners = contenders.filter((s) => cmpScore(evals[s].score, bestScore) === 0);
+    const awards = awardPot(room, amount, winners);
+    // 两人及以上出资的底池才计胜场，弃牌者的投入也算在内。
+    if (contributors > 1) {
+      winners.forEach((seat) => wonNames.add(room.players[seat].name));
+    }
     potResults.push({
-      amount: pot.amount,
+      amount,
       winners: winners.map((s) => ({
         seat: s,
         name: room.players[s].name,
@@ -778,11 +822,10 @@ function showdown(room) {
     addLog(room, `${label} ${pr.amount} 归 ${pr.winners.map((w) => w.name).join('、')}`);
   }
 
-  // 本场战绩：本手赢过任意底池的玩家计一胜（每手只记一次）
+  // 本场战绩按玩家每手最多记一胜。
   if (room.winMarkedHand !== room.handNumber) {
-    const wonNames = new Set(potResults.flatMap((pr) => pr.winners.map((w) => w.name)));
-    for (const n of wonNames) {
-      const st = room.session.get(n);
+    for (const name of wonNames) {
+      const st = room.session.get(name);
       if (st) st.wins++;
     }
     room.winMarkedHand = room.handNumber;
@@ -804,7 +847,7 @@ function showdown(room) {
 
 function endHand(room) {
   room.stage = 'handover';
-  clearTurnTimer(room);
+  setTurn(room, -1);
   // 包括本手未入局但收到/支付鱿鱼筹码的玩家；所有 delta 相加应为 0。
   // 在离场玩家战绩入账前生成，保留完整的本手座位和结算快照。
   if (room.results) {
@@ -894,7 +937,7 @@ function withdrawTournamentPlayers(room,players,reason) {
   const leaving=players.filter(p=>room.players.includes(p)&&!p.left&&room.tournament?.members[p.tournamentIndex]?.status==='active');
   if(!leaving.length)return;
   const midHand=['preflop','flop','turn','river'].includes(room.stage);
-  const oldTurn=room.turnSeat,oldHost=leaving.find(p=>p.name===room.hostName);
+  const oldHost=leaving.find(p=>p.name===room.hostName);
   const indices=leaving.map(p=>room.players.indexOf(p));
   leaving.forEach(p=>{
     clearTimeout(p.tournamentOfflineTimer);p.tournamentOfflineTimer=null;p.tournamentOfflineDeadline=null;
@@ -904,9 +947,7 @@ function withdrawTournamentPlayers(room,players,reason) {
   });
   if(oldHost)transferHostAfterLeave(room,oldHost);
   if(midHand){
-    room.queue=room.queue.filter(s=>!indices.includes(s));
-    const alive=room.players.filter(x=>x&&x.inHand&&!x.folded).length;
-    if(alive<=1||indices.includes(oldTurn))consumeQueueAndAdvance(room,-1);
+    advanceAfterSeatRemoval(room,indices);
   }else{
     leaving.forEach(p=>bankSession(room,p)); finishTournamentRound(room); scheduleNextHandIfReady(room);
   }
@@ -1573,16 +1614,15 @@ io.on('connection', (socket) => {
     if (!p) return reply({ ok: false, err: '不在房间中' });
     if(room.tournament)return reply({ok:false,err:'锦标赛不能暂离，可选择退赛'});
     p.sittingOut = true;
-    // 如果在对局中，标记为已弃牌
-    if (p.inHand && !p.folded) {
+    const midHand = ['preflop', 'flop', 'turn', 'river'].includes(room.stage);
+    if (midHand && p.inHand && !p.folded && !p.allIn) {
       p.folded = true;
       addLog(room, `${p.name} 暂离，自动弃牌`);
-      room.queue = room.queue.filter((s) => s !== room.players.indexOf(p));
-      consumeQueueAndAdvance(room, room.players.indexOf(p));
+      advanceAfterSeatRemoval(room, room.players.indexOf(p));
     } else {
       addLog(room, `${p.name} 暂离（下局不参与）`);
-      broadcast(room);
     }
+    broadcast(room);
     reply({ ok: true });
   });
 
@@ -1628,8 +1668,7 @@ io.on('connection', (socket) => {
     // 对局中被踢：标记弃牌并推进行动队列，防止无手牌玩家参与摊牌分池
     if (midHandKick && target.inHand && !target.folded) {
       target.folded = true;
-      room.queue = room.queue.filter((s) => s !== data.seat);
-      consumeQueueAndAdvance(room, data.seat);
+      advanceAfterSeatRemoval(room, data.seat);
     }
     if (!midHandKick) {
       // 局间立即归档；handover 仍保留旧桌序和 results 的 seat 引用，下一手再清退。
@@ -1842,8 +1881,7 @@ function handleLeave(socket, isDisconnect = false) {
       if (wasInHand) {
         p.folded = true;
         addLog(room, `${p.name} 退出并弃牌`);
-        room.queue = room.queue.filter((s) => s !== idx);
-        consumeQueueAndAdvance(room, idx);
+        advanceAfterSeatRemoval(room, idx);
       } else {
         addLog(room, `${p.name} 离开房间`);
       }
