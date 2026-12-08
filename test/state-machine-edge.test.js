@@ -166,11 +166,12 @@ async function testSitOutBroadcastAndTimers() {
   }
 }
 
-function expireDisconnectTimer(room, seat, armedAfter, action) {
+function expireDisconnectTimer(room, seat, armedAfter, action, origDeadline = Infinity) {
   assert.equal(room.turnSeat, seat);
   assert.equal(room.players[seat].connected, false);
-  assert.ok(room.turnDeadline >= armedAfter + 8000 && room.turnDeadline <= Date.now() + 8000,
-    '应按 8 秒断线保护窗设置截止时间');
+  assert.ok(room.turnDeadline >= Math.min(armedAfter + 8000, origDeadline)
+    && room.turnDeadline <= Math.min(Date.now() + 8000, origDeadline),
+    '断线保护窗最多 8 秒，且不得超过原截止时间');
   const actionCount = room.handActions.length;
   const expire = room.timer._onTimeout;
   clearTimeout(room.timer);
@@ -421,7 +422,7 @@ async function testGraceExpiresOnAction() {
   reconnected.disconnect();
   await waitFor(() => !room.players[1].connected, '大盲应再次进入断线保护');
   assert.deepEqual(room.preGrace, { seat: 1, deadline: flopDeadline });
-  expireDisconnectTimer(room, 1, disconnectAgainAt, '自动过牌');
+  expireDisconnectTimer(room, 1, disconnectAgainAt, '自动过牌', flopDeadline);
   assert.equal(room.stage, 'flop');
   assert.equal(room.turnSeat, 0);
   assert.equal(room.preGrace, null);

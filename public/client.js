@@ -822,24 +822,29 @@ let lastResultKey = '';
 let prevPot = null;
 let prevCurrentBet = null;
 let turnCountdownTimer = null;
+let turnCountdownDeadline = 0;
+const monoNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
+  ? performance.now() : Date.now());
 
-/** 思考倒计时（显示用途）：按房间行动时长从本轮开始递减，剩 10 秒转警示色 */
-function startTurnTimer() {
-  stopTurnTimer();
+/** 将服务端剩余时间换算为本地单调截止时间，旧状态用房间行动时长。 */
+function startTurnTimer(remainingMs) {
+  turnCountdownDeadline = monoNow() + (remainingMs ?? (cfg().actionTime || 45) * 1000);
+  if (paintTurnTimer() && turnCountdownTimer === null) {
+    turnCountdownTimer = setInterval(paintTurnTimer, 250);
+  }
+}
+function paintTurnTimer() {
+  const left = Math.max(0, Math.ceil((turnCountdownDeadline - monoNow()) / 1000));
+  if (left === 0) {
+    stopTurnTimer();
+    return false;
+  }
   const el = document.getElementById('turn-timer');
   const total = cfg().actionTime || 45;
-  let left = total;
-  const paint = () => {
-    const pct = Math.max(0, Math.min(100, (left / total) * 100));
-    el.innerHTML = `<div class="timer-ring${left <= 10 ? ' urgent' : ''}" style="--p:${pct}" role="timer" aria-label="剩余思考时间 ${Math.max(0, left)} 秒"><b>${Math.max(0, left)}</b></div>`;
-  };
-  paint();
+  const pct = Math.max(0, Math.min(100, (left / total) * 100));
+  el.innerHTML = `<div class="timer-ring${left <= 10 ? ' urgent' : ''}" style="--p:${pct}" role="timer" aria-label="剩余思考时间 ${left} 秒"><b>${left}</b></div>`;
   el.classList.remove('hidden');
-  turnCountdownTimer = setInterval(() => {
-    left--;
-    if (left <= 0) { stopTurnTimer(); return; }
-    paint();
-  }, 1000);
+  return true;
 }
 function stopTurnTimer() {
   if (turnCountdownTimer) { clearInterval(turnCountdownTimer); turnCountdownTimer = null; }
@@ -1351,12 +1356,19 @@ function renderMyArea() {
     if (foldContext && foldContext !== currentContext) resetFoldBtn();
     updateActionBar(me);
     // 轮到自己：提示音 + 振动 + 思考倒计时（每次行动只触发一次）
-    const turnKey = `${state.handNumber}_${state.stage}_${state.turnSeat}`;
+    const turnKey = state.turnSeq
+      ? `${state.code}_${state.handNumber}_${state.turnSeq}`
+      : `${state.code}_${state.handNumber}_${state.stage}_${state.turnSeat}`;
+    const remainingMs = Number.isFinite(state.turnDeadline) && state.turnDeadline > 0 &&
+      Number.isFinite(state.serverNow) && state.serverNow > 0
+      ? Math.max(0, state.turnDeadline - state.serverNow) : undefined;
     if (lastTurnKey !== turnKey) {
       lastTurnKey = turnKey;
       sfx.turn();
       if (navigator.vibrate) navigator.vibrate(120);
-      startTurnTimer();
+      startTurnTimer(remainingMs);
+    } else if (remainingMs !== undefined) {
+      startTurnTimer(remainingMs);
     }
   } else {
     resetFoldBtn();
@@ -1364,6 +1376,7 @@ function renderMyArea() {
     hint.classList.add('hidden');
     hideRaisePanel();
     stopTurnTimer();
+    lastTurnKey = '';
     const tournamentMember=state.tournament?.members.find(m=>m.name===me?.name);
     if(tournamentMember?.status==='eliminated')tip.textContent='你已淘汰，可查看比赛进度和名次。';
     else if (inHandActive) tip.textContent = '等待其他玩家行动…';

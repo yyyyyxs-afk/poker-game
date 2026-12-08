@@ -208,6 +208,7 @@ installSignalHandler('SIGTERM', 143);
     await runNode('test/room-connection.integration.test.js', {}, { timeoutMs: 60000 });
     await runNode('test/rules.test.js', {}, { timeoutMs: 60000 });
     await runNode('test/state-machine-edge.test.js', {}, { timeoutMs: 60000 });
+    await runNode('test/turn-timer-and-intermission.test.js', {}, { timeoutMs: 60000 });
     await runNode('test/tournament.test.js', {}, { timeoutMs: 60000 });
     await runNode('test/runtime.test.js', {}, { timeoutMs: 60000 });
     await runNode('test/network-guard.test.js', {}, { timeoutMs: 60000 });

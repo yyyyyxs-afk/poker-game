@@ -12,6 +12,7 @@ const express = require('express');
 const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
+const { performance } = require('perf_hooks');
 const { Server } = require('socket.io');
 const { createNetworkPolicy, createGuards } = require('./network-guard');
 
@@ -195,7 +196,10 @@ function createRoom(hostName) {
     nextChatId: 1,
     revealed: false,
     timer: null,
-    turnDeadline: 0,       // 当前行动定时器的绝对截止时间（断线保护窗口用于恢复剩余时间）
+    turnDeadline: 0,       // 当前行动定时器的系统时钟截止时间
+    turnDeadlineSnap: 0,
+    turnMonoDeadline: 0,
+    turnSeq: 0,
     preGrace: null,        // 行动者断线前保存的 { seat, deadline }，重连时恢复原剩余时间
     nextHandTimer: null,
     nextHandPaused: false,
@@ -471,7 +475,6 @@ function startHand(room) {
   buildQueueFrom(room, nextSeat(room, bbSeat, canRemainInQueue));
 
   broadcast(room);
-  armTurnTimer(room);
 }
 
 function buildQueueFrom(room, firstSeat) {
@@ -490,8 +493,12 @@ function buildQueueFrom(room, firstSeat) {
 
 function setTurn(room, seat) {
   room.turnSeat = seat;
-  if (seat >= 0) armTurnTimer(room);
-  else clearTurnTimer(room);
+  if (seat >= 0) {
+    room.turnSeq = (room.turnSeq || 0) + 1;
+    armTurnTimer(room);
+  } else {
+    clearTurnTimer(room);
+  }
 }
 
 function streetBetsToPot(room) {
@@ -560,6 +567,11 @@ function applyAction(room, seat, action, amount, opts = {}) {
   const actable = room.turnSeat === seat &&
     (opts.auto ? canRemainInQueue(p) : canManuallyAct(p));
   if (!actable) return { ok: false, err: '还没轮到你行动' };
+  if (!opts.auto && room.turnDeadline > 0 &&
+      remainingMs(room.turnDeadline, room.turnDeadlineSnap, room.turnMonoDeadline) <= 0) {
+    expireCurrentTurn(room);
+    return { ok: false, err: '本轮行动已超时' };
+  }
 
   switch (action) {
     case 'fold':
@@ -955,39 +967,35 @@ function withdrawTournamentPlayers(room,players,reason) {
 }
 
 /**
- * 局间自动开下一局：有足够可参与玩家就排定时器。
- * 0 筹码玩家不阻塞——他们可以选择重买或暂离，定时器照常倒计时。
- * 如果实在凑不齐 2 人可参与（都走了或都 0 筹码），进入 gameOver。
+ * 资格恢复只补缺失的局间排期，保留已有倒计时和显式暂停。
  */
-// 资格恢复只补缺失的局间排期，不能延长仍有效的倒计时或绕过显式暂停。
 function resumeNextHandIfReady(room) {
   if (room.stage !== 'handover' || room.gameOver || room.nextHandPaused || room.nextHandTimer) return;
   scheduleNextHandIfReady(room);
 }
 
+// 更新局间排期和结束状态，由调用方统一广播。
 function scheduleNextHandIfReady(room) {
   clearTimeout(room.nextHandTimer);
   room.nextHandTimer = null;
   room.nextHandDeadline = 0;
-  if (room.stage !== 'handover' || room.nextHandPaused || room.tournament?.status==='finished') return;
-  if (squid.check(room)) { broadcast(room); return; }
-  const playable = room.players.filter((p) => p && !p.left && !p.sittingOut && p.chips > 0 && (p.connected || room.tournament?.status==='running'));
-  if (playable.length < MIN_PLAYERS) {
-    // 看看有没有可能通过重买凑齐
-    const zeroChips = room.players.filter((p) => p && !p.left && p.chips === 0 && p.connected);
-    if (zeroChips.length > 0 && playable.length + zeroChips.length >= MIN_PLAYERS) {
-      // 有人可以重买，等待
-      addLog(room, '等待筹码为 0 的玩家重买后继续');
-      broadcast(room);
-      return;
-    }
-    // 真的没人能玩了
+  if (room.stage !== 'handover' || room.tournament?.status==='finished') return;
+  if (squid.check(room)) return;
+  const canRebuy = room.settings.rebuyAllowed !== false && !room.tournament;
+  const retained = room.players.filter((p) => p && !p.left && (p.chips > 0 || canRebuy));
+  if (retained.length < MIN_PLAYERS) {
     if (!room.gameOver) {
-      const champ = playable[0] || room.players.find((p) => p && !p.left && p.chips > 0);
+      const champ = retained.find((p) => p.chips > 0);
       if (champ) addLog(room, `🏆 ${champ.name} 赢得整场游戏！`);
       room.gameOver = true;
-      broadcast(room);
     }
+    return;
+  }
+  if (room.nextHandPaused) return;
+  const playable = retained.filter((p) => !p.sittingOut && p.chips > 0 && (p.connected || room.tournament?.status==='running'));
+  if (playable.length < MIN_PLAYERS) {
+    const waitingForRebuy = canRebuy && retained.some((p) => p.chips === 0);
+    addLog(room, waitingForRebuy ? '等待筹码为 0 的玩家重买后继续' : '等待离线或暂离玩家返回后继续');
     return;
   }
   room.nextHandDeadline = Date.now() + ((room.settings && room.settings.nextHandDelay) || 20) * 1000;
@@ -1004,35 +1012,56 @@ function turnTimeoutMs(room) {
   return ((room.settings && room.settings.actionTime) || 45) * 1000;
 }
 
-/** 以指定时长武装行动定时器（唯一入口，避免双重计时） */
-function armTurnTimerFor(room, ms) {
+function remainingMs(deadline, snap, monoDeadline) {
+  // 兼容测试直接覆写系统时钟截止时间。
+  if (deadline !== snap || monoDeadline === undefined) return deadline - Date.now();
+  return monoDeadline - performance.now();
+}
+
+function expireCurrentTurn(room) {
+  const seat = room.turnSeat;
+  const p = room.players[seat];
   clearTurnTimer(room);
-  room.turnDeadline = Date.now() + ms;
-  room.timer = setTimeout(() => {
-    const p = room.players[room.turnSeat];
-    if (!p) return;
-    const autoAction = p.roundBet === room.currentBet ? 'check' : 'fold';
-    addLog(room, `${p.name}${p.connected ? ' 超时' : ' 断线超时'}，自动${autoAction === 'check' ? '过牌' : '弃牌'}`);
-    applyAction(room, room.turnSeat, autoAction, undefined, { auto: true });
-  }, ms);
+  room.preGrace = null;
+  if (!p) return;
+  const autoAction = p.roundBet === room.currentBet ? 'check' : 'fold';
+  addLog(room, `${p.name}${p.connected ? ' 超时' : ' 断线超时'}，自动${autoAction === 'check' ? '过牌' : '弃牌'}`);
+  applyAction(room, seat, autoAction, undefined, { auto: true });
+}
+
+/** 以指定时长武装行动定时器（唯一入口，避免双重计时） */
+function armTurnTimerFor(room, ms, original = null) {
+  clearTurnTimer(room);
+  // 恢复原截止时间时直接复用，避免反复断线重连积累计时偏差。
+  room.turnDeadline = original?.deadline ?? (Date.now() + ms);
+  room.turnDeadlineSnap = room.turnDeadline;
+  room.turnMonoDeadline = original?.monoDeadline ?? (performance.now() + ms);
+  room.timer = setTimeout(() => expireCurrentTurn(room), Math.max(1, Math.ceil(ms)));
 }
 
 function armTurnTimer(room) {
   if (room.turnSeat < 0) return;
   const p = room.players[room.turnSeat];
-  // 断线玩家轮到行动时只给保护窗口，不占用完整行动时间；
-  // 重连后由 joinPlayer 恢复原截止时间，不会因断线续命
+  // 已离线的玩家轮到行动时，直接以保护窗口作为本轮时限。
   const ms = p && !p.connected ? DISCONNECT_GRACE_MS : turnTimeoutMs(room);
   armTurnTimerFor(room, ms);
 }
 function clearTurnTimer(room) {
   if (room.timer) { clearTimeout(room.timer); room.timer = null; }
+  room.turnDeadline = 0;
+  room.turnDeadlineSnap = 0;
+  room.turnMonoDeadline = 0;
 }
 
 // ---------------- 状态广播 ----------------
 function sanitizeState(room, viewerSocketId) {
   const viewerIdx = room.players.findIndex((p) => p && p.socketId === viewerSocketId);
   const viewer = room.players[viewerIdx];
+  const serverNow = Date.now();
+  let turnDeadline = room.turnSeat >= 0 ? (room.turnDeadline || 0) : 0;
+  if (turnDeadline > 0 && turnDeadline === room.turnDeadlineSnap) {
+    turnDeadline = serverNow + Math.max(0, Math.round(room.turnMonoDeadline - performance.now()));
+  }
   return {
     code: room.code,
     stage: room.stage,
@@ -1057,6 +1086,9 @@ function sanitizeState(room, viewerSocketId) {
     currentBet: room.currentBet,
     minRaise: room.minRaise,
     turnSeat: room.turnSeat,
+    turnDeadline,
+    turnSeq: room.turnSeq || 0,
+    serverNow,
     youSeat: viewerIdx,
     gameOver: !!room.gameOver,
     economyTotal: room.economyTotal,
@@ -1460,6 +1492,7 @@ io.on('connection', (socket) => {
     const room = findRoomBySocket(socket.id);
     const p = room && room.players.find((x) => x && x.socketId === socket.id);
     if (!p) return reply({ ok: false, err: '已不在房间中，请刷新页面用邀请码重新加入' });
+    if (room.gameOver) return reply({ ok: false, err: '本场游戏已结束，无法重买' });
     if(room.tournament)return reply({ok:false,err:'锦标赛禁止补买'});
     if (!['waiting', 'handover'].includes(room.stage)) return reply({ ok: false, err: '只能在本局结束后重买' });
     if (room.settings.rebuyAllowed === false) return reply({ ok: false, err: '本房间已禁止重买' });
@@ -1467,7 +1500,6 @@ io.on('connection', (socket) => {
     const amount = room.settings.startChips;
     p.chips += amount;
     p.sittingOut = false;
-    room.gameOver = false;
     room.economyTotal += amount;
     const st = room.session.get(p.name);
     if (st) st.buyIn += amount;
@@ -1475,9 +1507,7 @@ io.on('connection', (socket) => {
     // 先回执再广播：客户端要先确认重买到账再收到含新筹码的状态，
     // 保证"筹码变化"与"到账通知"在订阅端严格有序
     reply({ ok: true });
-    broadcast(room);
-    // 重买后重新检查是否可以自动开局
-    if (room.stage === 'handover') scheduleNextHandIfReady(room);
+    resumeNextHandIfReady(room);
     broadcast(room);
   });
 
@@ -1722,14 +1752,18 @@ function joinPlayer(room, socket, name, token) {
     ensureConnectedHost(room);
     if (!existing.token) existing.token = newToken();
     addLog(room, wasOffline ? `${name} 重新连接` : `${name} 重新进入（接管原座位）`);
-    // 断线保护窗口：若该玩家断线时正在行动，恢复断线前的剩余行动时间
-    // （不重新计满 45 秒，防止靠断线续命；窗口已过或街已推进则不恢复）
+    // 同一次行动的保护窗或原截止时间已到期时，立即结算超时。
     const seatIdx = room.players.indexOf(existing);
-    if (room.preGrace && room.preGrace.seat === seatIdx) {
-      if (room.turnSeat === seatIdx && room.preGrace.deadline - Date.now() > 1000) {
-        armTurnTimerFor(room, room.preGrace.deadline - Date.now());
+    const original = room.preGrace?.seat === seatIdx ? room.preGrace : null;
+    if (original) room.preGrace = null;
+    if (room.turnSeat === seatIdx) {
+      const originalRemaining = original ? remainingMs(original.deadline, original.deadline, original.monoDeadline) : Infinity;
+      if ((room.turnDeadline > 0 && remainingMs(room.turnDeadline, room.turnDeadlineSnap, room.turnMonoDeadline) <= 0) ||
+          originalRemaining <= 0) {
+        expireCurrentTurn(room);
+      } else if (original) {
+        armTurnTimerFor(room, originalRemaining, original);
       }
-      room.preGrace = null;
     }
     resumeStuckTurn(room);
     resumeNextHandIfReady(room);
@@ -1887,10 +1921,23 @@ function handleLeave(socket, isDisconnect = false) {
       }
     } else if (room.turnSeat === idx) {
       addLog(room, `${p.name} 离线`);
-      // 断线保护窗口：保留行动权一小段时间，等玩家回来；
-      // 记住原截止时间，重连后恢复剩余时间而非重新计满
-      room.preGrace = { seat: idx, deadline: room.turnDeadline };
-      armTurnTimer(room);
+      let original = {
+        deadline: room.turnDeadline,
+        monoDeadline: room.turnDeadline === room.turnDeadlineSnap ? room.turnMonoDeadline : undefined,
+      };
+      let originalRemaining = remainingMs(original.deadline, original.deadline, original.monoDeadline);
+      const previous = room.preGrace;
+      if (previous?.seat === idx) {
+        const previousRemaining = remainingMs(previous.deadline, previous.deadline, previous.monoDeadline);
+        if (previousRemaining < originalRemaining) {
+          original = previous;
+          originalRemaining = previousRemaining;
+        }
+      }
+      room.preGrace = { seat: idx, deadline: original.deadline };
+      Object.defineProperty(room.preGrace, 'monoDeadline', { value: original.monoDeadline });
+      const ms = Math.max(1, Math.min(DISCONNECT_GRACE_MS, originalRemaining));
+      armTurnTimerFor(room, ms, ms === originalRemaining ? original : null);
     } else {
       addLog(room, `${p.name} 离线`);
     }
