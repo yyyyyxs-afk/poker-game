@@ -674,7 +674,7 @@ function seatCardHtml(p, isMe) {
       <span class="seat-chips">${p.chips}${p.frozen ? `<small class="frozen-chips"> 冻${p.frozen}</small>` : ''}</span>
 
     </div>
-    ${stateBadge ? `<span class="state-badge">${stateBadge}</span>` : ''}
+    ${stateBadge ? `<span class="state-badge" data-state="${stateBadge}">${stateBadge}</span>` : ''}
     ${isTurn ? '<span class="turn-dot" aria-label="正在行动"></span>' : ''}
   `;
 }
@@ -783,7 +783,7 @@ function renderHeroSeat(me) {
         <strong title="${escapeHtml(me.name)}">${escapeHtml(me.name)}</strong>
         ${me.frozen ? `<span class="seat-chips hero-balances"><span>可用 ${me.chips}</span><span class="hero-frozen">冻结 ${me.frozen}</span></span>` : `<span class="seat-chips">${me.chips}</span>`}
       </div>
-      ${stateBadge ? `<span class="state-badge">${stateBadge}</span>` : ''}
+      ${stateBadge ? `<span class="state-badge" data-state="${stateBadge}">${stateBadge}</span>` : ''}
     </div>
   `;
 }
@@ -931,11 +931,11 @@ function renderBets() {
   });
 }
 
-// 视口变化后按新布局重新定位（renderBets 为纯定位，无副作用）
+// 视口变化后按新布局重新定位（同时重排席位与筹码，避免跨断点缩放残留旧坐标）
 let betResizeTimer = null;
 window.addEventListener('resize', () => {
   clearTimeout(betResizeTimer);
-  betResizeTimer = setTimeout(() => { if (state) renderBets(); }, 150);
+  betResizeTimer = setTimeout(() => { if (state) { renderSeats(); renderBets(); } }, 150);
 });
 
 const renderCommunityCards = createCommunityRenderer({ onDeal: () => sfx.deal() });

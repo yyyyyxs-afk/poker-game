@@ -57,7 +57,7 @@ function createCommunityRenderer({ doc = document, onDeal = () => {} } = {}) {
 
     while (box.children.length < COMMUNITY_SLOTS) {
       const slot = doc.createElement('div');
-      slot.className = 'card-slot';
+      slot.className = 'card-slot empty';
       box.appendChild(slot);
     }
     while (box.children.length > COMMUNITY_SLOTS) {

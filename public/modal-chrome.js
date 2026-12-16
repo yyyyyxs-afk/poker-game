@@ -142,8 +142,14 @@ function initHeaderAndPanels({ getState, onRenderChats, doc = document, win = wi
     setLogCollapsed(!logPanel.classList.contains('collapsed'));
   });
   doc.getElementById('btn-log-collapse').addEventListener('click', () => setLogCollapsed(true));
-  if (win.matchMedia && win.matchMedia('(max-width: 900px)').matches) {
-    setLogCollapsed(true);
+  if (win.matchMedia) {
+    const mobileQuery = win.matchMedia('(max-width: 900px)');
+    if (mobileQuery.matches) setLogCollapsed(true);
+    if (typeof mobileQuery.addEventListener === 'function') {
+      mobileQuery.addEventListener('change', (event) => {
+        if (event.matches) setLogCollapsed(true);
+      });
+    }
   }
 
   function setPanelMode(mode) {

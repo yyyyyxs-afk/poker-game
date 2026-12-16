@@ -458,7 +458,7 @@ function testRoomCommandsAndFlashTip() {
 
 const { extractRoomCode } = require('../public/lobby-ui');
 const { createPokerAudio } = require('../public/audio');
-const { escapeHtml, cardEl, renderLogsList, avatarPngFor } = require('../public/table-cards');
+const { escapeHtml, cardEl, renderLogsList, avatarPngFor, createCommunityRenderer } = require('../public/table-cards');
 
 function testFrontendModulesAndPolish() {
   // 智能提取邀请码：支持完整邀请链接、带空格/中文分享文案、普通 6 位码，拒绝非法串。
@@ -511,6 +511,20 @@ function testFrontendModulesAndPolish() {
   assert.match(card.className, /\bcard\b.*\bdeal\b.*\bred\b/);
   assert.match(card.innerHTML, /<b>A<\/b><i>♥<\/i>/);
   assert.match(avatarPngFor({ players: [{ seat: 0, avatarId: 6 }] }, 0), /hk\/gao-jin\.png$/);
+
+  // 首手翻牌圈未发公共牌槽必须带 card-slot empty 类，保证首局 5 槽轮廓立即可见。
+  const boardDoc = {
+    box: { children: [], appendChild(el) { this.children.push(el); }, removeChild(el) { this.children.pop(); } },
+    getElementById(id) { assert.equal(id, 'community'); return this.box; },
+    createElement() {
+      return { className: '', innerHTML: '', dataset: {}, children: [], appendChild(el) { this.children.push(el); } };
+    },
+  };
+  const renderBoard = createCommunityRenderer({ doc: boardDoc });
+  renderBoard({ community: [{ r: 14, s: 's' }, { r: 13, s: 'h' }, { r: 12, s: 'd' }] });
+  assert.deepEqual(boardDoc.box.children.map((s) => s.className), [
+    'card-slot filled', 'card-slot filled', 'card-slot filled', 'card-slot empty', 'card-slot empty',
+  ]);
 
   renderLogsList({ code: 'LOG1', logs: ['一', '二'] }, mockDoc);
   const createdAfterFirst = mockDoc.created.length;

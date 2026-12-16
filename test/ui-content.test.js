@@ -55,6 +55,7 @@ assert.ok(html.indexOf('src="mobile-view.js"') >= 0 && html.indexOf('src="mobile
 for (const script of ['audio.js', 'modal-chrome.js', 'table-cards.js', 'lobby-ui.js', 'emoji-ui.js', 'squid-ui.js', 'identity-ui.js']) {
   assert.ok(html.indexOf(`src="${script}"`) >= 0 && html.indexOf(`src="${script}"`) < html.indexOf('src="client.js"'), `前端模块 ${script} 必须在 client.js 之前加载`);
 }
+assert.ok(html.indexOf('href="salon-theme.css"') > html.indexOf('href="style.css"') && html.indexOf('href="mobile-view.css"') > html.indexOf('href="salon-theme.css"'), '视觉主题样式必须位于基础样式之后、手机显示样式之前');
 assert.ok(html.indexOf('href="mobile-view.css"') > html.indexOf('href="style.css"'), '手机显示样式必须在基础样式之后加载');
 assert.ok(client.includes('p.seat === mySeat') && client.includes('0.82'), '自己的下注筹码缺少桌面下沿专用锚点');
 assert.ok(client.includes('me.raiseAllowed !== false') && client.includes('未重新开放加注权'),
