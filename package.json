@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "test": "node test/run-all.js",
+    "test:engine-limits": "node test/engine-and-limits.test.js",
     "test:rules": "node test/rules.test.js",
     "test:state-machine": "node test/state-machine-edge.test.js",
     "test:timer-intermission": "node test/turn-timer-and-intermission.test.js",
