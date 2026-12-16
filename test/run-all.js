@@ -200,6 +200,7 @@ installSignalHandler('SIGTERM', 143);
   try {
     await runNode('test/ui-content.test.js', {}, { timeoutMs: 60000 });
     await runNode('test/assets-and-ui-polish.test.js', {}, { timeoutMs: 60000 });
+    await runNode('test/client-lifecycle.test.js', {}, { timeoutMs: 60000 });
     await runNode('test/action-result.test.js', {}, { timeoutMs: 60000 });
     await runNode('test/session-panel.test.js', {}, { timeoutMs: 60000 });
     await runNode('test/mobile-view.test.js', {}, { timeoutMs: 60000 });

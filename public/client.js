@@ -498,6 +498,8 @@ function showLobbyError(msg) {
 function enterRoom(code) {
   const normalizedCode = String(code || '').trim().toUpperCase();
   if (!normalizedCode) return;
+  roomClosed = false;
+  if (typeof pendingRoomCommands !== 'undefined') pendingRoomCommands.clear();
   resetTableToastBaseline();
   activeRoomCode = normalizedCode;
   roomConnectionReady = socket.connected;
@@ -516,6 +518,7 @@ function enterRoom(code) {
 // 服务端断线保护窗口与座位语义不变；这里只做：断线后 socket 重连成功时，
 // 用本地保存的房号/昵称/token 恢复座位；等待有时限，拿到本人状态后再允许行动。
 const LAST_ROOM_KEY = 'poker-last-room';
+let roomClosed = false;
 function saveLastRoom(code, name) {
   if (!code || !name) return;
   localStorage.setItem(LAST_ROOM_KEY, JSON.stringify({ code, name }));
@@ -530,10 +533,12 @@ const connOverlay = document.getElementById('conn-overlay');
 const connMsg = document.getElementById('conn-msg');
 const connSub = document.getElementById('conn-sub');
 const connActions = document.getElementById('conn-actions');
-function setConnState(msg, sub, showActions) {
+function setConnState(msg, sub, showActions, showReconnect = true) {
   connMsg.textContent = msg;
   connSub.textContent = sub || '';
   connActions.classList.toggle('hidden', !showActions);
+  const reconnectBtn = document.getElementById('btn-reconnect');
+  if (reconnectBtn) reconnectBtn.classList.toggle('hidden', !showActions || !showReconnect);
 }
 const roomRecovery = createRoomRecovery({
   socket,
@@ -571,7 +576,7 @@ document.getElementById('btn-reconnect').addEventListener('click', () => {
 });
 document.getElementById('btn-conn-lobby').addEventListener('click', () => {
   clearLastRoom();
-  location.reload();
+  location.replace(location.pathname);
 });
 
 function copyText(text) {
@@ -653,15 +658,68 @@ leaveBtn.onclick = () => {
 };
 
 // 开始游戏（仅房主在等待阶段且人数 >= 2 时显示）
+const pendingRoomCommands = new Set();
+function emitRoomCommand(event, payload, onDone, { key = event, timeoutMs = 8000, onError = flashTip, requireReady = true } = {}) {
+  if (pendingRoomCommands.has(key)) return false;
+  if (roomClosed || !socket.connected || (requireReady && (!roomConnectionReady || !activeRoomCode))) {
+    onError('连接尚未恢复，本次操作未发送');
+    return false;
+  }
+  pendingRoomCommands.add(key);
+  let settled = false;
+  const finish = (res, timedOut = false) => {
+    if (settled) return;
+    settled = true;
+    pendingRoomCommands.delete(key);
+    if (timedOut || !res || typeof res.ok !== 'boolean') {
+      onError('操作结果未确认，请核对最新牌局后再试');
+      return;
+    }
+    onDone(res);
+  };
+  try {
+    const timed = typeof socket.timeout === 'function' ? socket.timeout(timeoutMs) : null;
+    if (timed && timed.volatile && typeof timed.volatile.emit === 'function') {
+      timed.volatile.emit(event, payload, (err, res) => finish(res, !!err));
+    } else {
+      socket.emit(event, payload, (res) => finish(res, false));
+    }
+  } catch (_) {
+    finish(null, true);
+  }
+  return true;
+}
+
+function cleanupRoomSession() {
+  clearLastRoom();
+  roomRecovery.cancel();
+  actionDelivery.cancel();
+  pendingRoomCommands.clear();
+  roomConnectionReady = false;
+  activeRoomCode = '';
+  hideRaisePanel();
+  resetFoldBtn();
+  stopTurnTimer();
+  stopNextHandCountdown();
+  clearInterval(tournamentClockTimer);
+  tournamentClockTimer = null;
+  closeMenu();
+  sessionOverlay.classList.add('hidden');
+  settingsOverlay.classList.add('hidden');
+  resultOverlay.classList.add('hidden');
+  resultDetailOpen = false;
+  tournamentOverlay.classList.add('hidden');
+}
+
 document.getElementById('btn-start').onclick = () => {
-  socket.emit('start_game', null, (res) => {
+  emitRoomCommand('start_game', null, (res) => {
     if (!res.ok) flashTip(res.err);
   });
 };
 
 // 重买（筹码输光后在两手之间补充）
 document.getElementById('btn-rebuy').onclick = () => {
-  socket.emit('rebuy', null, (res) => {
+  emitRoomCommand('rebuy', null, (res) => {
     if (!res.ok) flashTip(res.err);
   });
 };
@@ -669,20 +727,34 @@ document.getElementById('btn-rebuy').onclick = () => {
 // 暂离 / 坐回（暂离入口在 Header 汉堡菜单内，点击后收起菜单）
 document.getElementById('btn-sit-out').onclick = () => {
   closeMenu();
-  socket.emit('sit_out', null, (res) => {
+  emitRoomCommand('sit_out', null, (res) => {
     if (!res.ok) flashTip(res.err);
   });
 };
 document.getElementById('btn-sit-back').onclick = () => {
-  socket.emit('sit_back', null, (res) => {
+  emitRoomCommand('sit_back', null, (res) => {
     if (!res.ok) flashTip(res.err);
   });
 };
 
 // 被踢出
-socket.on('kicked', ({ reason }) => {
-  alert(reason || '你已被移出房间');
-  location.reload();
+socket.on('kicked', (payload) => {
+  roomClosed = true;
+  cleanupRoomSession();
+  alert((payload && payload.reason) || '你已被移出房间');
+  location.replace(location.pathname);
+});
+
+// 房间空闲回收关闭
+socket.on('room_closed', (payload) => {
+  const closedCode = String((payload && payload.code) || '').trim().toUpperCase();
+  if (!activeRoomCode || (closedCode && closedCode !== activeRoomCode)) return;
+  roomClosed = true;
+  cleanupRoomSession();
+  setConnState('房间已关闭', '该房间因长时间无操作已自动回收，可返回大厅创建或加入新房间。', true, false);
+  connOverlay.classList.remove('hidden');
+  const lobbyBtn = document.getElementById('btn-conn-lobby');
+  if (lobbyBtn) lobbyBtn.focus();
 });
 
 // ---------------- 房管设置 ----------------
@@ -731,17 +803,18 @@ function saveSettings() {
     locked: document.getElementById('set-locked').value === 'true',
   };
   if(state.mode==='tournament')payload.blindIntervalMinutes=Number(document.getElementById('set-blind-interval').value);
-  socket.emit('update_settings', payload, (res) => {
+  emitRoomCommand('update_settings', payload, (res) => {
     if (res.ok) {
       closeSettings();
     } else {
       document.getElementById('settings-error').textContent = res.err;
     }
-  });
+  }, { onError: (msg) => { document.getElementById('settings-error').textContent = msg; } });
 }
 
 // ---------------- 状态渲染 ----------------
 socket.on('state', (s) => {
+  if (typeof roomClosed !== 'undefined' && roomClosed) return;
   const incomingCode = String((s && s.code) || '').trim().toUpperCase();
   // 一个 socket 若因历史重复请求残留在多个房间，只接收当前明确进入的房间状态。
   if (activeRoomCode && incomingCode && incomingCode !== activeRoomCode) return;
@@ -765,6 +838,7 @@ socket.on('state', (s) => {
 let everConnected = false;
 socket.on('connect', () => {
   if (!everConnected) { everConnected = true; return; } // 首次连接不算断线恢复
+  if (roomClosed) return;
   // 只恢复本页已经进入的牌局；大厅里的旧 last-room 不能因网络抖动自行把页面带走。
   if (!activeRoomCode || document.getElementById('game').classList.contains('hidden')) {
     connOverlay.classList.add('hidden');
@@ -776,10 +850,11 @@ socket.on('connect', () => {
 });
 socket.on('disconnect', () => {
   roomConnectionReady = false;
+  if (typeof pendingRoomCommands !== 'undefined') pendingRoomCommands.clear();
   resetTableToastBaseline();
   roomRecovery.cancel();
   actionDelivery.cancel();
-  if (!activeRoomCode || document.getElementById('game').classList.contains('hidden')) {
+  if (roomClosed || !activeRoomCode || document.getElementById('game').classList.contains('hidden')) {
     return;
   }
   sessionOverlay.classList.add('hidden');
@@ -789,7 +864,7 @@ socket.on('disconnect', () => {
   setConnState('连接断开，正在重连…', '座位会暂时保留；超过保护时间可能自动过牌或弃牌。', true);
 });
 socket.on('connect_error', () => {
-  if (!activeRoomCode) return;
+  if (roomClosed || !activeRoomCode) return;
   roomConnectionReady = false;
   roomRecovery.cancel();
   setConnState('暂时连接不上服务器', '正在自动重试，你也可以立即重连或返回大厅。', true);
@@ -799,6 +874,7 @@ socket.on('connect_error', () => {
 function render() {
   if (!state) return;
   try {
+    syncNextHandDeadline();
     renderForfeitShowcase();
     updateSquidMarks();
     updateWinnerSeats();
@@ -1096,9 +1172,9 @@ function renderSeats() {
       kickBtn.textContent = '踢出';
       kickBtn.onclick = () => {
         if (confirm('确定将 ' + p.name + ' 移出房间？')) {
-          socket.emit('kick_player', { seat: p.seat }, (res) => {
+          emitRoomCommand('kick_player', { seat: p.seat }, (res) => {
             if (!res.ok) flashTip(res.err);
-          });
+          }, { key: `kick_player:${p.seat}` });
         }
       };
       div.appendChild(kickBtn);
@@ -1108,7 +1184,7 @@ function renderSeats() {
   // 坐回按钮（暂离对手座位上的快捷入口）
   wrap.querySelectorAll('.sit-back-btn').forEach((btn) => {
     btn.onclick = () => {
-      socket.emit('sit_back', null, (res) => {
+      emitRoomCommand('sit_back', null, (res) => {
         if (!res.ok) flashTip(res.err);
       });
     };
@@ -1746,10 +1822,16 @@ function confirmRaise() {
 function sendAction(type, amount) {
   actionDelivery.send({ type, amount });
 }
+let flashTipTimer = null;
 function flashTip(msg) {
   const tip = document.getElementById('waiting-tip');
+  if (!tip) return;
   tip.textContent = msg;
-  setTimeout(renderMyArea, 1500);
+  clearTimeout(flashTipTimer);
+  flashTipTimer = setTimeout(() => {
+    flashTipTimer = null;
+    if (state) renderMyArea();
+  }, 1500);
 }
 
 // ---------------- 日志 ----------------
@@ -1856,10 +1938,52 @@ function closeResultDetail() {
 resultCloseTopBtn.addEventListener('click', closeResultDetail);
 document.getElementById('btn-result-close').addEventListener('click', closeResultDetail);
 
+let nextHandMonoDeadline = 0;
+function syncNextHandDeadline() {
+  if (!state || !state.nextHandDeadline) {
+    nextHandMonoDeadline = 0;
+    return;
+  }
+  const remaining = Number.isFinite(state.serverNow) && state.serverNow > 0
+    ? Math.max(0, state.nextHandDeadline - state.serverNow)
+    : Math.max(0, state.nextHandDeadline - Date.now());
+  nextHandMonoDeadline = monoNow() + remaining;
+}
+function nextHandRemainingSeconds() {
+  if (!state || !state.nextHandDeadline) return 0;
+  if (nextHandMonoDeadline > 0) {
+    return Math.max(0, Math.ceil((nextHandMonoDeadline - monoNow()) / 1000));
+  }
+  return Math.max(0, Math.ceil((state.nextHandDeadline - Date.now()) / 1000));
+}
+function stopNextHandCountdown() {
+  if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+  nextHandMonoDeadline = 0;
+}
+function updateNextHandCountdownText() {
+  const nextTip = document.getElementById('next-tip');
+  if (!state || !nextTip) return;
+  if (state.gameOver) {
+    nextTip.textContent = state.tournament ? '锦标赛已结束，可查看比赛名次。' : '游戏结束！刷新页面可开新房间。';
+    return;
+  }
+  if (state.nextHandPaused) {
+    nextTip.textContent = '下一局已暂停，等待房主恢复';
+    return;
+  }
+  countdown = nextHandRemainingSeconds();
+  if (countdown <= 0) {
+    nextTip.textContent = state.nextHandDeadline ? '正在开始下一局…' : '等待可参与玩家或重买后继续';
+  } else {
+    nextTip.textContent = `${countdown} 秒后自动开始下一局…`;
+  }
+}
+
 function renderResults() {
   const isCurrentResult = state.stage === 'handover' && !!state.results;
   const r = isCurrentResult ? state.results : state.lastResult;
   if (!r) {
+    stopNextHandCountdown();
     const wasOpen = resultDetailOpen;
     resultDetailOpen = false;
     resultOverlay.classList.add('hidden');
@@ -1962,42 +2086,39 @@ function renderResults() {
 
   renderSession();
 
-  // 我赢钱了：播放胜利音效 + 倒计时只在结算变化时启动一次
-  // （否则 handover 阶段每次状态推送都会重置倒计时）
+  // 我赢钱了：播放胜利音效只在结算变化时触发一次；
+  // 局间倒计时使用服务端 serverNow + 本地单调时钟，离开 handover 或 gameOver 立即清理定时器。
+  const nextTip = document.getElementById('next-tip');
+  const nextBtn = document.getElementById('btn-next-hand');
   const resultKey = `${r.handNumber}_${r.pots.map((p) => p.winners.map((w) => w.seat).join(',')).join('|')}`;
   if (isCurrentResult && lastResultKey !== resultKey) {
     lastResultKey = resultKey;
-    clearInterval(countdownTimer);
-    countdown = cfg().nextHandDelay || 20;
-    countdownTimer = setInterval(() => {
-      if(state.gameOver){nextTip.textContent=state.tournament?'锦标赛已结束，可查看比赛名次。':'游戏结束！刷新页面可开新房间。';return;}
-      if (state.nextHandPaused) { nextTip.textContent = '下一局已暂停，等待房主恢复'; return; }
-      countdown = state.nextHandDeadline ? Math.max(0, Math.ceil((state.nextHandDeadline - Date.now()) / 1000)) : 0;
-      if (countdown <= 0) { nextTip.textContent = state.nextHandDeadline ? '正在开始下一局…' : '等待可参与玩家或重买后继续'; }
-      else nextTip.textContent = `${countdown} 秒后自动开始下一局…`;
-    }, 1000);
     const meWon = r.pots.some((p) => p.winners.some((w) => w.seat === mySeat));
     if (meWon) sfx.win();
   }
 
-  const nextTip = document.getElementById('next-tip');
-  const nextBtn = document.getElementById('btn-next-hand');
   nextTip.classList.toggle('hidden', !isCurrentResult);
   if (!isCurrentResult) {
+    stopNextHandCountdown();
     nextBtn.classList.add('hidden');
   } else if (state.gameOver) {
-    nextTip.textContent = state.tournament?'锦标赛已结束，可查看比赛名次。':'游戏结束！刷新页面可开新房间。';
+    stopNextHandCountdown();
+    updateNextHandCountdownText();
     nextBtn.classList.add('hidden');
   } else if (state.nextHandPaused) {
-    nextTip.textContent = '下一局已暂停，等待房主恢复';
+    stopNextHandCountdown();
+    updateNextHandCountdownText();
     nextBtn.classList.add('hidden');
   } else {
-    nextTip.textContent = state.nextHandDeadline ? `${Math.max(0, Math.ceil((state.nextHandDeadline - Date.now()) / 1000))} 秒后自动开始下一局…` : '等待可参与玩家或重买后继续';
+    if (!countdownTimer) {
+      countdownTimer = setInterval(updateNextHandCountdownText, 1000);
+    }
+    updateNextHandCountdownText();
     nextBtn.classList.toggle('hidden', !state.isHost);
   }
 }
 
-let tournamentClockTimer=null, tournamentTimeOffset=0, tournamentFinishShown='';
+let tournamentClockTimer=null, tournamentNextMonoDeadline=0, tournamentFinishShown='';
 function updateTournamentClock(){
   const t=state?.tournament,el=document.getElementById('tournament-clock'),compact=document.getElementById('tournament-clock-compact');
   if(!t)return;
@@ -2005,7 +2126,7 @@ function updateTournamentClock(){
   if(t.status==='waiting'){show(`锦标赛 · ${t.intervalMinutes}分钟升盲 · 禁止补买`);return;}
   if(t.status==='finished'){const winner=t.members.find(m=>m.status==='champion');show(winner?`锦标赛结束 · 冠军 ${winner.name}`:'锦标赛结束 · 无冠军');return;}
   const current=`第${t.level}级 ${t.smallBlind}/${t.bigBlind}`;
-  const seconds=t.nextAt?Math.max(0,Math.ceil((t.nextAt-(Date.now()+tournamentTimeOffset))/1000)):0;
+  const seconds=t.nextAt?Math.max(0,Math.ceil((tournamentNextMonoDeadline-monoNow())/1000)):0;
   const remaining=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
   if(t.pendingLevel>t.level){show(`${current} · 下手第${t.pendingLevel}级 ${t.pendingBlinds.smallBlind}/${t.pendingBlinds.bigBlind}${t.nextAt?` · 再过${remaining}升盲`:''}`,`${current}\n下手${t.pendingLevel}级 ${t.pendingBlinds.smallBlind}/${t.pendingBlinds.bigBlind}${t.nextAt?` · ${remaining}再升`:''}`);return;}
   if(!t.nextAt){show(`${current} · 盲注已封顶`);return;}
@@ -2026,8 +2147,8 @@ tournamentOverlay.addEventListener('click',event=>{if(event.target===tournamentO
 function renderTournament(){
   const t=state.tournament,bar=document.getElementById('tournament-bar');
   bar.classList.toggle('hidden',!t);
-  if(!t){clearInterval(tournamentClockTimer);tournamentClockTimer=null;tournamentOverlay.classList.add('hidden');return;}
-  tournamentTimeOffset=t.serverNow-Date.now();
+  if(!t){clearInterval(tournamentClockTimer);tournamentClockTimer=null;tournamentNextMonoDeadline=0;tournamentOverlay.classList.add('hidden');return;}
+  tournamentNextMonoDeadline=t.nextAt?monoNow()+Math.max(0,t.nextAt-(Number.isFinite(t.serverNow)?t.serverNow:Date.now())):0;
   updateTournamentClock();
   if(t.status==='running'&&!tournamentClockTimer)tournamentClockTimer=setInterval(updateTournamentClock,1000);
   if(t.status!=='running'){clearInterval(tournamentClockTimer);tournamentClockTimer=null;}
@@ -2161,8 +2282,8 @@ function renderActionTimeline(r) {
 let countdown = 8;
 let countdownTimer = null;
 document.getElementById('btn-next-hand').onclick = () => {
-  socket.emit('next_hand', null, (res) => {
-    if (res && !res.ok) flashTip(res.err);
+  emitRoomCommand('next_hand', null, (res) => {
+    if (!res.ok) flashTip(res.err);
   });
 };
 
@@ -2231,18 +2352,18 @@ function renderNextHandStatus() {
     : '本手尚未结算，请在局间下载战绩。';
 }
 document.getElementById('btn-pause-next').onclick = () => {
-  socket.emit('set_next_hand_paused', { paused: !state.nextHandPaused }, res => {
-    if (!res || !res.ok) alert((res && res.err) || '操作失败');
+  emitRoomCommand('set_next_hand_paused', { paused: !state.nextHandPaused }, (res) => {
+    if (!res.ok) flashTip(res.err || '操作失败');
   });
 };
 function exportSession() {
-  socket.emit('export_session', null, res => {
-    if (!res || !res.ok) return alert((res && res.err) || '导出失败');
+  emitRoomCommand('export_session', null, (res) => {
+    if (!res.ok) return alert(res.err || '导出失败');
     const url = URL.createObjectURL(new Blob([res.csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url; link.download = res.filename; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
+  }, { onError: (msg) => alert(msg) });
 }
 document.getElementById('btn-export-session').onclick = exportSession;
 document.getElementById('btn-session-export').onclick = exportSession;
@@ -2269,9 +2390,9 @@ avatarChoices.innerHTML = [{label:'原像素头像',start:0,end:6},{label:'港�
 }).join('')}</div></fieldset>`).join('');
 avatarChoices.onclick = e => {
   const b = e.target.closest('[data-avatar-id]');
-  if (b) socket.emit('choose_avatar', {avatarId:Number(b.dataset.avatarId)}, r => { if (!r.ok) alert(r.err); });
+  if (b) emitRoomCommand('choose_avatar', {avatarId:Number(b.dataset.avatarId)}, r => { if (!r.ok) flashTip(r.err); });
 };
-document.getElementById('identity-seat').onchange = e => socket.emit('choose_seat', {seat:Number(e.target.value)}, r => { if (!r.ok) { alert(r.err); renderIdentityControls(); } });
+document.getElementById('identity-seat').onchange = e => emitRoomCommand('choose_seat', {seat:Number(e.target.value)}, r => { if (!r.ok) { alert(r.err); renderIdentityControls(); } }, { onError: (msg) => { alert(msg); renderIdentityControls(); } });
 
 function renderWinnerShowControls() {
   const box = document.getElementById('winner-show-controls');
@@ -2286,14 +2407,14 @@ document.getElementById('winner-show-controls').onclick = e => {
   const b = e.target.closest('[data-show-index]');
   if (!b) return;
   const i = Number(b.dataset.showIndex);
-  socket.emit('show_winner_cards', {handNumber:Number(b.dataset.showHand), indices:i === 2 ? [0,1] : [i]}, r => { if (!r.ok) flashTip(r.err); });
+  emitRoomCommand('show_winner_cards', {handNumber:Number(b.dataset.showHand), indices:i === 2 ? [0,1] : [i]}, r => { if (!r.ok) flashTip(r.err); }, { key: `show_winner_cards:${i}` });
 };
 
 function isForfeitIntermission() { return state && state.stage === 'handover' && state.results && state.results.forfeit; }
 function forfeitStatus() {
   if(state.tournament?.status==='finished')return '锦标赛已结束';
   if (state.nextHandPaused) return '下一局已暂停';
-  if (state.nextHandDeadline) return `下一局 ${Math.max(0, Math.ceil((state.nextHandDeadline-Date.now())/1000))} 秒`;
+  if (state.nextHandDeadline) return `下一局 ${nextHandRemainingSeconds()} 秒`;
   return '等待玩家就绪';
 }
 // 动画去重只用内存；首次当前手快照作为基线，刷新/重连不重播已亮牌。
@@ -2392,5 +2513,5 @@ function renderSquid(){
   detail.classList.toggle('hidden',!detailEvents.length);
   detail.innerHTML=detailEvents.length?`<h3>鱿鱼记录</h3>${detailEvents.map(e=>`<p>${escapeHtml(squidEventText(e))}</p>`).join('')}<p>本局净盈亏已含鱿鱼收付；底池分得金额仅为德州结算。冻结、解冻不计盈亏。</p>`:'';
 }
-document.getElementById('btn-squid-payment-save').onclick=()=>socket.emit('set_squid_payment',{payment:Number(document.getElementById('room-payment').value)},r=>{if(!r?.ok)flashTip(r?.err||'保存失败');else flashTip('已保存，仅下一轮生效');});
-document.getElementById('btn-squid-cancel').onclick=()=>socket.emit('cancel_squid_round',null,r=>{if(!r?.ok)flashTip(r?.err||'操作失败');});
+document.getElementById('btn-squid-payment-save').onclick=()=>emitRoomCommand('set_squid_payment',{payment:Number(document.getElementById('room-payment').value)},r=>{if(!r.ok)flashTip(r.err||'保存失败');else flashTip('已保存，仅下一轮生效');});
+document.getElementById('btn-squid-cancel').onclick=()=>emitRoomCommand('cancel_squid_round',null,r=>{if(!r.ok)flashTip(r.err||'操作失败');});
