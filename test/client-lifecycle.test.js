@@ -456,7 +456,102 @@ function testRoomCommandsAndFlashTip() {
   assert.equal(h.renderMyAreaCount, 1);
 }
 
+const { extractRoomCode } = require('../public/lobby-ui');
+const { createPokerAudio } = require('../public/audio');
+const { escapeHtml, cardEl, renderLogsList, avatarPngFor } = require('../public/table-cards');
+
+function testFrontendModulesAndPolish() {
+  // 智能提取邀请码：支持完整邀请链接、带空格/中文分享文案、普通 6 位码，拒绝非法串。
+  assert.equal(extractRoomCode('https://poker-game-1u1f.onrender.com/?room=ab12cd'), 'AB12CD');
+  assert.equal(extractRoomCode('加入我的德州扑克房间 xy98zk https://example.com/?room=xy98zk'), 'XY98ZK');
+  assert.equal(extractRoomCode('  a1b 2c3  '), 'A1B2C3');
+  assert.equal(extractRoomCode('房间号 QWQ4TK 快进来'), 'QWQ4TK');
+  assert.equal(extractRoomCode('太短'), '');
+
+  // 音频模块：静音持久化与无 AudioContext 安全降级。
+  const store = new Map([['poker-sound', 'off']]);
+  const soundBtn = makeElement('btn-sound');
+  const audio = createPokerAudio({
+    doc: { addEventListener() {}, getElementById: () => soundBtn },
+    win: {},
+    storage: { getItem: (k) => store.get(k), setItem: (k, v) => store.set(k, v) },
+    soundBtn,
+  });
+  assert.equal(soundBtn.classList.contains('off'), true);
+  soundBtn.onclick();
+  assert.equal(soundBtn.classList.contains('off'), false);
+  assert.equal(store.get('poker-sound'), 'on');
+  audio.sfx.turn(); // 无 AudioContext 时应安全无异常
+
+  // 牌面与日志渲染：增量去重、防 XSS 与近底滚动保持。
+  assert.equal(escapeHtml('<script>"\'&'), '&lt;script&gt;&quot;&#39;&amp;');
+  const mockDoc = {
+    created: [],
+    els: new Map(),
+    createElement(tag) {
+      const el = { tag, className: '', innerHTML: '', textContent: '' };
+      this.created.push(el);
+      return el;
+    },
+    getElementById(id) {
+      if (!this.els.has(id)) {
+        this.els.set(id, {
+          children: [],
+          scrollTop: 0,
+          scrollHeight: 200,
+          clientHeight: 200,
+          set innerHTML(v) { if (v === '') this.children = []; },
+          appendChild(el) { this.children.push(el); },
+        });
+      }
+      return this.els.get(id);
+    },
+  };
+  const card = cardEl({ r: 14, s: 'h' }, true, mockDoc);
+  assert.match(card.className, /\bcard\b.*\bdeal\b.*\bred\b/);
+  assert.match(card.innerHTML, /<b>A<\/b><i>♥<\/i>/);
+  assert.match(avatarPngFor({ players: [{ seat: 0, avatarId: 6 }] }, 0), /hk\/gao-jin\.png$/);
+
+  renderLogsList({ code: 'LOG1', logs: ['一', '二'] }, mockDoc);
+  const createdAfterFirst = mockDoc.created.length;
+  renderLogsList({ code: 'LOG1', logs: ['一', '二'] }, mockDoc);
+  assert.equal(mockDoc.created.length, createdAfterFirst, '日志内容未变化时不应重建 DOM');
+  const logUl = mockDoc.getElementById('log-list');
+  logUl.scrollHeight = 500;
+  logUl.clientHeight = 150;
+  logUl.scrollTop = 20; // 用户向上翻阅历史记录
+  renderLogsList({ code: 'LOG1', logs: ['一', '二', '三'] }, mockDoc);
+  assert.equal(logUl.scrollTop, 20, '用户向上滚动查看日志时不应强行拉回底部');
+
+  // 摊牌结算横幅切换 showdown-handover 避免压盖本局结束与底池 0。
+  const h = createHarness();
+  h.context.mySeat = 0;
+  h.context.state = {
+    code: 'SHW001',
+    stage: 'handover',
+    handNumber: 1,
+    isHost: true,
+    gameOver: false,
+    nextHandPaused: false,
+    serverNow: h.wallNow,
+    nextHandDeadline: h.wallNow + 20_000,
+    results: {
+      handNumber: 1,
+      forfeit: false,
+      pots: [{ amount: 40, winners: [{ seat: 0, name: '阿飞', amountWon: 40, handName: '两对' }] }],
+      changes: [],
+    },
+    players: [{ seat: 0, name: '阿飞', chips: 2020 }],
+  };
+  vm.runInContext('syncNextHandDeadline(); renderResults();', h.context);
+  assert.equal(h.getEl('table').classList.contains('showdown-handover'), true, '摊牌结算应启用 showdown-handover');
+  h.context.state = { ...h.context.state, stage: 'preflop', results: null, lastResult: h.context.state.results };
+  vm.runInContext('syncNextHandDeadline(); renderResults();', h.context);
+  assert.equal(h.getEl('table').classList.contains('showdown-handover'), false, '进入新一手后应移除 showdown-handover');
+}
+
 testRoomClosedAndKickedLifecycle();
 testMonotonicIntermissionAndTournamentClocks();
 testRoomCommandsAndFlashTip();
-console.log('客户端生命周期回归通过：room_closed/kicked、单调局间与升盲时钟、房间命令防重与离线保护');
+testFrontendModulesAndPolish();
+console.log('客户端生命周期回归通过：room_closed/kicked、单调局间与升盲时钟、房间命令防重、离线保护与模块化前端');

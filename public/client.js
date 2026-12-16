@@ -11,212 +11,31 @@ let allInIntent = null;
 let activeRoomCode = '';
 let roomConnectionReady = false;
 
-// ---------------- 音效（Web Audio 合成，无外部资源） ----------------
-let audioCtx = null;
-let soundOn = localStorage.getItem('poker-sound') !== 'off';
-function ac() {
-  if (!audioCtx) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (AC) audioCtx = new AC();
-  }
-  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
-  return audioCtx;
-}
-document.addEventListener('pointerdown', () => ac(), { once: true });
-function tone(freq, dur, delay = 0, type = 'sine', vol = 0.12) {
-  if (!soundOn) return;
-  const ctx = ac();
-  if (!ctx) return;
-  const t = ctx.currentTime + delay;
-  const o = ctx.createOscillator();
-  const g = ctx.createGain();
-  o.type = type;
-  o.frequency.value = freq;
-  g.gain.setValueAtTime(vol, t);
-  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  o.connect(g);
-  g.connect(ctx.destination);
-  o.start(t);
-  o.stop(t + dur + 0.02);
-}
-const sfx = {
-  deal() { tone(920, 0.06, 0, 'triangle', 0.06); },
-  bet() { tone(340, 0.05, 0, 'square', 0.05); tone(430, 0.05, 0.06, 'square', 0.05); },
-  turn() { tone(700, 0.1); tone(950, 0.12, 0.12); },
-  win() { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.16, i * 0.11, 'triangle', 0.09)); },
-};
-const soundBtn = document.getElementById('btn-sound');
-function renderSoundBtn() {
-  soundBtn.classList.toggle('off', !soundOn);
-  soundBtn.setAttribute('aria-label', soundOn ? '关闭音效' : '开启音效');
-}
-soundBtn.onclick = () => {
-  soundOn = !soundOn;
-  localStorage.setItem('poker-sound', soundOn ? 'on' : 'off');
-  renderSoundBtn();
-};
-renderSoundBtn();
+// ---------------- 音效（Web Audio 合成，无外部资源，见 audio.js） ----------------
+const { tone, sfx } = createPokerAudio();
 
-// ---------------- Header 汉堡菜单（复制房号 / 邀请链接 / 退出） ----------------
-const menuBtn = document.getElementById('btn-menu');
-const menuDropdown = document.getElementById('menu-dropdown');
+// ---------------- Header 菜单 / 记录与聊天面板 / 无障碍弹窗（详见 modal-chrome.js） ----------------
 const sessionOverlay = document.getElementById('session-overlay');
 const tournamentOverlay = document.getElementById('tournament-overlay');
-function closeMenu() {
-  menuDropdown.classList.add('hidden');
-  menuBtn.setAttribute('aria-expanded', 'false');
-}
-menuBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  const willOpen = menuDropdown.classList.contains('hidden');
-  menuDropdown.classList.toggle('hidden', !willOpen);
-  menuBtn.setAttribute('aria-expanded', String(willOpen));
-});
-document.addEventListener('click', (e) => {
-  if (menuDropdown.classList.contains('hidden')) return;
-  if (!menuDropdown.contains(e.target)) closeMenu();
-});
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeMenu();
-});
-
-// 牌局记录面板：Header 图标与面板标题都可收起；手机端默认收起，减少视觉干扰
-const logPanel = document.getElementById('log-panel');
-const logToggleBtn = document.getElementById('btn-log-toggle');
-function setLogCollapsed(collapsed) {
-  logPanel.classList.toggle('collapsed', collapsed);
-  logToggleBtn.setAttribute('aria-pressed', String(!collapsed));
-  logToggleBtn.setAttribute('aria-label', collapsed ? '展开牌局记录' : '收起牌局记录');
-}
-logToggleBtn.addEventListener('click', () => {
-  setLogCollapsed(!logPanel.classList.contains('collapsed'));
-});
-logPanel.querySelector('.log-head').addEventListener('click', (e) => {
-  if (e.target.closest('button')) return;
-  setLogCollapsed(!logPanel.classList.contains('collapsed'));
-});
-document.getElementById('btn-log-collapse').addEventListener('click', () => setLogCollapsed(true));
-if (window.matchMedia('(max-width: 900px)').matches) {
-  setLogCollapsed(true);
-}
-
-// 牌局记录 / 好友聊天共用右侧面板，手机端也沿用同一底部抽屉。
-const panelLogTab = document.getElementById('panel-tab-log');
-const panelChatTab = document.getElementById('panel-tab-chat');
-const chatUnread = document.getElementById('chat-unread');
-let panelMode = 'log';
-let seenChatId = 0;
-function setPanelMode(mode) {
-  panelMode = mode === 'chat' ? 'chat' : 'log';
-  document.getElementById('log-view').classList.toggle('hidden', panelMode !== 'log');
-  document.getElementById('chat-view').classList.toggle('hidden', panelMode !== 'chat');
-  panelLogTab.classList.toggle('active', panelMode === 'log');
-  panelChatTab.classList.toggle('active', panelMode === 'chat');
-  panelLogTab.setAttribute('aria-selected', String(panelMode === 'log'));
-  panelChatTab.setAttribute('aria-selected', String(panelMode === 'chat'));
-  if (panelMode === 'chat') {
-    const chats = (state && state.chatMessages) || [];
-    seenChatId = chats.length ? chats[chats.length - 1].id : seenChatId;
-    chatUnread.classList.add('hidden');
-    logToggleBtn.classList.remove('has-unread');
-    renderChats();
-  }
-}
-panelLogTab.addEventListener('click', () => setPanelMode('log'));
-panelChatTab.addEventListener('click', () => setPanelMode('chat'));
-
-// ---------------- 新手玩法与牌型速查 ----------------
 const rulesOverlay = document.getElementById('rules-overlay');
 const rulesCloseBtn = document.getElementById('btn-rules-close');
 const rulesTabs = [...document.querySelectorAll('[data-rules-tab]')];
 const rulesPanels = [...document.querySelectorAll('[data-rules-panel]')];
 let rulesReturnFocus = null;
 
-const MODAL_FOCUSABLE_SELECTOR = [
-  'a[href]', 'button:not([disabled])', 'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])', 'textarea:not([disabled])', '[contenteditable="true"]',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',');
-
-function isVisibleAndEnabled(element) {
-  if (!element || !element.isConnected || element.disabled || element.closest('.hidden')) return false;
-  const style = getComputedStyle(element);
-  return style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0;
-}
-
-function getModalFocusableElements(overlay) {
-  return [...overlay.querySelectorAll(MODAL_FOCUSABLE_SELECTOR)].filter(isVisibleAndEnabled);
-}
-
-function getTopOpenModal() {
-  const overlays = [settingsOverlay, resultOverlay, sessionOverlay, tournamentOverlay, rulesOverlay]
-    .filter((overlay) => overlay && isVisibleAndEnabled(overlay));
-  return overlays.reduce((top, candidate) => {
-    if (!top) return candidate;
-    const topZ = Number.parseInt(getComputedStyle(top).zIndex, 10) || 0;
-    const candidateZ = Number.parseInt(getComputedStyle(candidate).zIndex, 10) || 0;
-    if (candidateZ !== topZ) return candidateZ > topZ ? candidate : top;
-    return top.compareDocumentPosition(candidate) & Node.DOCUMENT_POSITION_FOLLOWING
-      ? candidate : top;
-  }, null);
-}
-
-function focusFirstModalControl(overlay) {
-  const first = getModalFocusableElements(overlay)[0];
-  const fallback = overlay.querySelector('[tabindex="-1"]');
-  (first || fallback)?.focus();
-}
-
-function restoreModalFocus(preferred, fallbacks = []) {
-  const activeModal = getTopOpenModal();
-  if (activeModal) {
-    if (activeModal.contains(preferred) && isVisibleAndEnabled(preferred)) preferred.focus();
-    else focusFirstModalControl(activeModal);
-    return;
-  }
-  const candidates = [
-    preferred, ...fallbacks,
-    document.getElementById('btn-menu'), document.getElementById('btn-rules-lobby'),
-    document.getElementById('btn-create'),
-  ];
-  candidates.find(isVisibleAndEnabled)?.focus();
-}
-
-function handleModalKeyboard(event) {
-  const activeModal = getTopOpenModal();
-  if (!activeModal) return;
-
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    if (activeModal === rulesOverlay) closeRules();
-    else if (activeModal === resultOverlay) closeResultDetail();
-    else if (activeModal === sessionOverlay) closeSession();
-    else if (activeModal === tournamentOverlay) closeTournament();
-    else if (activeModal === settingsOverlay) closeSettings();
-    return;
-  }
-
-  if (event.key !== 'Tab') return;
-  const focusable = getModalFocusableElements(activeModal);
-  if (!focusable.length) {
-    event.preventDefault();
-    focusFirstModalControl(activeModal);
-    return;
-  }
-
-  const currentIndex = focusable.indexOf(document.activeElement);
-  if (event.shiftKey && currentIndex <= 0) {
-    event.preventDefault();
-    focusable[focusable.length - 1].focus();
-  } else if (!event.shiftKey && (currentIndex < 0 || currentIndex === focusable.length - 1)) {
-    event.preventDefault();
-    focusable[0].focus();
-  }
-}
-
-// 只在当前最上层对话框打开时接管 Tab 与 Esc，其余按键继续交给原有交互。
-document.addEventListener('keydown', handleModalKeyboard, true);
+const { menuBtn, closeMenu, setLogCollapsed, syncChatUnread } = initHeaderAndPanels({
+  getState: () => state,
+  onRenderChats: () => renderChats(),
+});
+const { getTopOpenModal, restoreModalFocus } = createModalManager({
+  getOverlays: () => [
+    { el: settingsOverlay, close: closeSettings },
+    { el: resultOverlay, close: closeResultDetail },
+    { el: sessionOverlay, close: closeSession },
+    { el: tournamentOverlay, close: closeTournament },
+    { el: rulesOverlay, close: closeRules },
+  ],
+});
 
 function selectRulesTab(name) {
   rulesTabs.forEach((tab) => {
@@ -266,234 +85,14 @@ rulesCloseBtn.addEventListener('click', closeRules);
 rulesOverlay.addEventListener('click', (event) => { if (event.target === rulesOverlay) closeRules(); });
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeRules(); });
 
-// ---------------- 大厅 ----------------
-// 记住昵称：进页自动预填；URL 带 ?room=XXXXXX 时自动填邀请码（邀请链接直达）
-(function initLobby() {
-  const savedName = localStorage.getItem('poker-nickname');
-  if (savedName) document.getElementById('nickname').value = savedName;
-  const roomParam = new URLSearchParams(location.search).get('room');
-  if (roomParam && /^[A-Za-z0-9]{6}$/.test(roomParam)) {
-    document.getElementById('room-code').value = roomParam.toUpperCase();
-    document.getElementById('nickname').focus();
-  }
-})();
-
-function storedToken(code, name) {
-  try { return JSON.parse(localStorage.getItem('poker-auth') || '{}'); }
-  catch { return {}; }
-}
-function saveAuth(code, name, token) {
-  const auth = storedToken();
-  auth[`${code}_${name}`] = token;
-  localStorage.setItem('poker-auth', JSON.stringify(auth));
-}
-
-const createRoomBtn = document.getElementById('btn-create');
-const joinRoomBtn = document.getElementById('btn-join');
-let lobbySubmission = '';
+// ---------------- 大厅（详见 lobby-ui.js） ----------------
 let lobbyExpectedRoom = '';
-const lobbyCard = document.querySelector('.lobby-card');
-const fieldErrorIds = {nickname:'nickname-error','room-code':'room-code-error','create-chips':'create-chips-error','create-sb':'create-stakes-error','create-bb':'create-stakes-error','create-payment':'create-payment-error'};
-function clearFieldError(id) {
-  const el=document.getElementById(id);
-  el.removeAttribute('aria-invalid');
-  document.getElementById(fieldErrorIds[id]).textContent='';
-}
-function clearLobbyErrors() {
-  Object.keys(fieldErrorIds).forEach(clearFieldError);
-  for(const id of ['lobby-error','create-form-error','join-form-error'])document.getElementById(id).textContent='';
-}
-function fieldError(id,message) {
-  const el=document.getElementById(id);
-  el.setAttribute('aria-invalid','true');
-  document.getElementById(fieldErrorIds[id]).textContent=message;
-  el.focus();
-  el.scrollIntoView({block:'center'});
-  return false;
-}
-function selectedCreateMode(){return document.querySelector('[name="create-mode"]:checked').value;}
-function validateCreateFields(){
-  const sc=Number(document.getElementById('create-chips').value),sb=Number(document.getElementById('create-sb').value),bb=Number(document.getElementById('create-bb').value);
-  if(!Number.isSafeInteger(sc)||sc<100||sc>1000000)return fieldError('create-chips','起始筹码请填100–1,000,000的整数。');
-  if(!Number.isSafeInteger(sb)||sb<1)return fieldError('create-sb','小盲注请填正整数。');
-  if(!Number.isSafeInteger(bb)||bb<sb)return fieldError('create-bb','大盲注须为整数，且不低于小盲注。');
-  if(bb>Math.floor(sc/20))return fieldError('create-bb','起始筹码至少为大盲的20倍，请调整盲注或筹码。');
-  const payment=Number(document.getElementById('create-payment').value);
-  if(selectedCreateMode()==='squid'&&(!Number.isSafeInteger(payment)||payment<1||payment>1000000))return fieldError('create-payment','每人支付额请填1–1,000,000的整数筹码。');
-  return true;
-}
-
-const lobbyRequests=createLobbyRequests({socket,onChange:renderLobbyRequestState});
-function renderLobbyRequestState(s) {
-  lobbySubmission=s.pendingKind;
-  lobbyExpectedRoom=s.pendingCode||s.unknown?.code||'';
-  const mutationBusy=!!s.pendingKind&&s.pendingKind!=='preview';
-  for(const el of document.querySelectorAll('#create-options input,#create-options select,#create-mode button,#create-squid-settings button,#nickname,#room-code'))el.disabled=mutationBusy;
-  const createConfirm=document.getElementById('btn-create-confirm'),joinConfirm=document.getElementById('btn-join-confirm');
-  createConfirm.disabled=!!s.pendingKind||!!s.unknown;
-  joinConfirm.disabled=!!s.pendingKind||!!s.unknown||s.replacement;
-  joinRoomBtn.disabled=!!s.pendingKind||!!s.unknown||s.replacement;
-  joinRoomBtn.textContent=s.pendingKind==='preview'?'查询中…':s.unknown||s.replacement?'待核对':'加入';
-  createConfirm.textContent=s.pendingKind==='create'?'正在创建…':s.unknown?'结果待核对':s.replacement?'创建新房间':'创建房间';
-  joinConfirm.textContent=s.pendingKind==='join'?'正在加入…':s.unknown?'结果待核对':'确认加入';
-  for(const [button,kind] of [[createConfirm,'create'],[joinConfirm,'join'],[joinRoomBtn,'preview']]){
-    if(s.pendingKind===kind)button.setAttribute('aria-busy','true');else button.removeAttribute('aria-busy');
-  }
-  const connectionText={connecting:'正在连接牌局服务；可先填写资料。',failed:'连接未成功，正在重试；资料已保留。',offline:'连接已断开，正在重连；资料已保留。',ready:'已连接牌局服务。',recovered:'连接已恢复；请主动提交，不会自动执行之前操作。'};
-  const connectionLabel=document.getElementById('lobby-connection');
-  if(connectionLabel.textContent!==connectionText[s.connection])connectionLabel.textContent=connectionText[s.connection];
-  document.getElementById('lobby-request-message').textContent=s.message;
-  const details=document.getElementById('lobby-unknown');
-  details.classList.toggle('hidden',!s.unknown);
-  document.getElementById('btn-lobby-unknown-open').classList.toggle('hidden',!s.unknown);
-  if(s.unknown)document.getElementById('lobby-unknown-original').textContent=`原操作：${s.unknown.kind==='create'?'创建房间':'加入房间'} · ${s.unknown.name}${s.unknown.code?' · '+s.unknown.code:''}`;
-  else {details.open=false;document.getElementById('lobby-abandon-confirm').checked=false;}
-  document.getElementById('btn-lobby-abandon').disabled=!document.getElementById('lobby-abandon-confirm').checked;
-}
-function moveLobbyFeedback(view) {
-  document.getElementById(view==='create'?'create-feedback-slot':view==='join'?'join-feedback-slot':'lobby-feedback-slot').appendChild(document.getElementById('lobby-feedback'));
-  document.getElementById(view==='create'?'create-unknown-slot':view==='join'?'join-unknown-slot':'lobby-unknown-slot').appendChild(document.getElementById('lobby-unknown'));
-}
-document.getElementById('btn-lobby-unknown-open').onclick=()=>{
-  const details=document.getElementById('lobby-unknown');details.open=true;details.querySelector('summary').focus();details.scrollIntoView({block:'nearest'});
-};
-document.getElementById('lobby-abandon-confirm').onchange=()=>lobbyRequests.refresh();
-document.getElementById('btn-lobby-abandon').onclick=()=>{
-  if(lobbyRequests.abandonForNewRoom(document.getElementById('lobby-abandon-confirm').checked))showCreateOptions(true);
-};
-lobbyRequests.refresh();
-function sendLobbyRequest(kind,payload,callbacks) {
-  const sent=lobbyRequests.send(kind,payload,callbacks);
-  const feedback=document.getElementById('lobby-feedback');feedback.focus({preventScroll:true});feedback.scrollIntoView({block:'nearest'});
-  return sent;
-}
-
-document.getElementById('create-options').onsubmit = event => {
-  event.preventDefault();
-  if(lobbySubmission)return;
-  clearLobbyErrors();
-  const name = getName();
-  if (!name) return;
-  if(!validateCreateFields())return;
-  const mode=selectedCreateMode();
-  const settings={startChips:Number(document.getElementById('create-chips').value),smallBlind:Number(document.getElementById('create-sb').value),bigBlind:Number(document.getElementById('create-bb').value),actionTime:Number(document.getElementById('create-action').value),nextHandDelay:Number(document.getElementById('create-delay').value),rebuyAllowed:mode!=='tournament'&&document.getElementById('create-rebuy').value==='true'};
-  sendLobbyRequest('create', { name,mode,settings,...(mode==='squid'?{squidPayment:Number(document.getElementById('create-payment').value)}:{}),...(mode==='tournament'?{blindIntervalMinutes:Number(document.getElementById('create-blind-interval').value)}:{}) }, {success:res=>{
-      saveAuth(res.code, name, res.token);
-      enterRoom(res.code);
-  },rejected:res=>showLobbyError(res.err||'创建被拒绝，请检查资料。')});
-};
-function submitJoin() {
-  const name = getName();
-  const code = document.getElementById('room-code').value.trim().toUpperCase();
-  if (!name) return;
-  if (!/^[A-Z0-9]{6}$/.test(code)) return showLobbyError('请输入 6 位邀请码');
-  sendLobbyRequest('join', { code, name, token: storedToken()[`${code}_${name}`] }, {success:res=>{
-      saveAuth(res.code, name, res.token);
-      enterRoom(res.code);
-  },rejected:res=>showLobbyError(res.err||'加入被拒绝，请检查资料。')});
- }
-let previewCode='';
-joinRoomBtn.onclick=()=>{
-  const name=getName(),code=document.getElementById('room-code').value.trim().toUpperCase();
-  if(!name)return;
-  if(!/^[A-Z0-9]{6}$/.test(code))return showLobbyError('请输入6位邀请码');
-  if(storedToken()[`${code}_${name}`])return submitJoin();
-  document.getElementById('join-preview').classList.add('hidden');
-  sendLobbyRequest('preview',{code},{success:res=>{
-    if(document.getElementById('room-code').value.trim().toUpperCase()!==code)return;
-    previewCode=code;
-    const info=res.info,c=info.settings,isSquid=info.mode==='squid',isTournament=info.mode==='tournament',isShort=info.mode==='short';
-    document.getElementById('preview-room-code').textContent=code;
-    document.getElementById('join-preview-title').textContent=isShort?'加入短牌德州':isSquid?'加入鱿鱼德州':isTournament?'加入单桌锦标赛':'加入经典德州';
-    document.getElementById('join-mode-meta').textContent=isShort?'36张（去 2–5）· 同花＞葫芦、三条＞顺子 · 2–6人':isSquid?'普通52张德州＋经典鱿鱼 · 3–6人':isTournament?'定时升盲、淘汰争冠 · 2–6人':'普通52张无限注德州 · 2–6人';
-    document.getElementById('join-tournament-note').classList.toggle('hidden',!isTournament);
-    document.getElementById('join-tournament-note').textContent=isTournament?`每${info.blindIntervalMinutes}分钟升盲；禁止补买，开赛后不接受新入座，服务器重启不保留赛事。`:'';
-    document.getElementById('join-start-chips').textContent=c.startChips.toLocaleString('zh-CN');
-    document.getElementById('join-blinds').textContent=`${c.smallBlind} / ${c.bigBlind}`;
-    document.getElementById('join-tempo').textContent=`${c.actionTime}秒行动 · ${c.nextHandDelay}秒局间 · ${c.rebuyAllowed?'允许':'禁止'}重买`;
-    document.getElementById('join-squid-summary').classList.toggle('hidden',!isSquid);
-    document.getElementById('join-payment').textContent=isSquid?info.squidPayment.toLocaleString('zh-CN'):'';
-    lobbyCard.classList.add('joining');
-    for(const id of ['btn-create','join-divider','join-entry'])document.getElementById(id).classList.add('hidden');
-    document.getElementById('join-name-slot').appendChild(document.getElementById('nickname-field'));
-    document.getElementById('join-preview').classList.remove('hidden');
-    moveLobbyFeedback('join');
-    document.getElementById('join-preview-title').focus();
-  },rejected:res=>showLobbyError(res.err||'查询失败，请核对房号。')});
-};
-document.getElementById('btn-join-confirm').onclick=()=>{
-  if(previewCode!==document.getElementById('room-code').value.trim().toUpperCase())return showLobbyError('邀请码已变化，请重新查询房间说明');
-  submitJoin();
-};
-function closeJoinPreview(){
-  lobbyRequests.leaveView();
-  lobbyCard.classList.remove('joining');
-  document.getElementById('join-preview').classList.add('hidden');
-  document.getElementById('nickname-home-slot').appendChild(document.getElementById('nickname-field'));
-  for(const id of ['btn-create','join-divider','join-entry'])document.getElementById(id).classList.remove('hidden');
-  moveLobbyFeedback('home');
-  previewCode='';clearLobbyErrors();document.getElementById('room-code').focus();
-}
-document.getElementById('btn-join-back').onclick=closeJoinPreview;
-document.getElementById('room-code').addEventListener('input',()=>{lobbyRequests.cancelQuery();previewCode='';document.getElementById('join-preview').classList.add('hidden');});
-document.getElementById('nickname').addEventListener('input',()=>lobbyRequests.cancelQuery());
-function showCreateOptions(open){
-  lobbyRequests.leaveView();
-  lobbyCard.classList.toggle('creating',open);
-  lobbyCard.classList.remove('joining');
-  document.getElementById(open?'create-name-slot':'nickname-home-slot').appendChild(document.getElementById('nickname-field'));
-  document.getElementById('create-options').classList.toggle('hidden',!open);
-  document.getElementById('create-heading').classList.toggle('hidden',!open);
-  for(const id of ['btn-create','join-divider','join-entry'])document.getElementById(id).classList.toggle('hidden',open);
-  document.querySelector('.lobby-facts').classList.toggle('hidden',open);
-  document.getElementById('join-preview').classList.add('hidden');
-  moveLobbyFeedback(open?'create':'home');
-  clearLobbyErrors();
-  if(open){renderCreateOptions();document.querySelector('[name="create-mode"]:checked').focus();}else createRoomBtn.focus();
-}
-createRoomBtn.onclick=()=>showCreateOptions(true);
-document.getElementById('btn-create-back').onclick=()=>showCreateOptions(false);
-document.getElementById('btn-create-cancel').onclick=()=>showCreateOptions(false);
-let createPaymentTouched=false;
-function renderCreateOptions(){
-  const mode=selectedCreateMode(),isSquid=mode==='squid',isTournament=mode==='tournament',isShort=mode==='short';
-  lobbyCard.classList.toggle('classic',!isSquid);
-  document.getElementById('create-squid-settings').classList.toggle('hidden',!isSquid);
-  document.getElementById('create-tournament-settings').classList.toggle('hidden',!isTournament);
-  document.getElementById('create-short-note').classList.toggle('hidden',!isShort);
-  document.getElementById('create-rebuy-row').classList.toggle('hidden',isTournament);
-  document.getElementById('create-mode-tip').textContent=isShort?'短牌德州 36 张，牌型顺序与经典不同；玩法创建后固定，入房后不能切换。':'玩法创建后固定，入房后不能切换。';
-  const p=Number(document.getElementById('create-payment').value);
-  const total=Number.isSafeInteger(p)&&p>=1&&p<=1000000?(3*p).toLocaleString('zh-CN'):'—';
-  document.getElementById('preview-total').textContent=total;
-  document.getElementById('preview-frozen').textContent=total;
-  document.querySelectorAll('[data-payment]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.payment)===p)));
-  document.getElementById('advanced-summary').textContent=`${document.getElementById('create-action').value}秒行动 · ${document.getElementById('create-delay').value}秒局间 · ${isTournament?'禁止':document.getElementById('create-rebuy').value==='true'?'允许':'禁止'}重买`;
-}
-document.getElementById('create-mode').onchange=renderCreateOptions;
-document.getElementById('create-bb').oninput=()=>{if(!createPaymentTouched)document.getElementById('create-payment').value=document.getElementById('create-bb').value;renderCreateOptions();};
-document.getElementById('create-payment').oninput=()=>{createPaymentTouched=true;renderCreateOptions();};
-document.querySelectorAll('[data-payment]').forEach(b=>b.onclick=()=>{createPaymentTouched=true;document.getElementById('create-payment').value=b.dataset.payment;clearFieldError('create-payment');renderCreateOptions();});
-for(const id of ['create-action','create-delay','create-rebuy'])document.getElementById(id).onchange=renderCreateOptions;
-Object.keys(fieldErrorIds).forEach(id=>document.getElementById(id).addEventListener('input',()=>{clearFieldError(id);document.getElementById('create-form-error').textContent='';document.getElementById('join-form-error').textContent='';}));
-renderCreateOptions();
-function getName() {
-  const n = document.getElementById('nickname').value.trim();
-  if (!n) { fieldError('nickname','请先填写昵称。'); return null; }
-  const normalized=n.normalize('NFKC'),count=typeof Intl.Segmenter==='function'?[...new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(normalized)].length:Array.from(normalized).length;
-  if(count>8||/[\p{Cc}\p{Cf}\p{Cs}]/u.test(normalized)||!/[\p{L}\p{N}\p{P}\p{S}]/u.test(normalized)){fieldError('nickname','昵称须为1–8个可见字符，不能含控制或零宽字符。');return null;}
-  return n;
-}
-function showLobbyError(msg) {
-  if(!msg){clearLobbyErrors();return;}
-  if(/昵称/.test(msg)){fieldError('nickname',msg);return;}
-  if(lobbyCard.classList.contains('creating')){
-    const field=/支付/.test(msg)?'create-payment':/盲注/.test(msg)?'create-bb':/起始筹码/.test(msg)?'create-chips':null;
-    if(field){fieldError(field,msg);return;}
-  }else if(!lobbyCard.classList.contains('joining')){fieldError('room-code',msg);return;}
-  const el=document.getElementById(lobbyCard.classList.contains('creating')?'create-form-error':'join-form-error');
-  el.textContent=msg;el.focus();
-}
+const { storedToken } = initLobbyUI({
+  socket,
+  createLobbyRequests,
+  onEnterRoom: (code) => enterRoom(code),
+  onPendingRoomChange: (code) => { lobbyExpectedRoom = code; },
+});
 
 function enterRoom(code) {
   const normalizedCode = String(code || '').trim().toUpperCase();
@@ -790,6 +389,7 @@ function closeSettings() {
   restoreModalFocus(returnFocus, [settingsBtn, menuBtn]);
 }
 document.getElementById('btn-settings-close').onclick = closeSettings;
+settingsOverlay.addEventListener('click', (event) => { if (event.target === settingsOverlay) closeSettings(); });
 document.getElementById('btn-settings-save').onclick = saveSettings;
 function saveSettings() {
   const chipsValue=id=>state.mode==='tournament'?Number(document.getElementById(id).value):parseInt(document.getElementById(id).value,10);
@@ -1016,33 +616,7 @@ function showToast(msg) {
   toastTimer = setTimeout(() => t.classList.add('hidden'), 1800);
 }
 
-function escapeHtml(v) {
-  return String(v).replace(/[&<>"']/g, (ch) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[ch]));
-}
-
-/** 默认仍映射原六款；用户选择的头像编号绑定玩家身份。 */
-const AVATAR_PNGS = [
-  'assets/a1/avatars/avatar-blue-headphones.png',
-  'assets/a1/avatars/avatar-magenta-asym.png',
-  'assets/a1/avatars/avatar-red-cap.png',
-  'assets/a1/avatars/avatar-teal-ponytail.png',
-  'assets/a1/avatars/avatar-amber-beanie.png',
-  'assets/a1/avatars/avatar-violet-bangs.png',
-  'assets/a1/avatars/hk/gao-jin.png',
-  'assets/a1/avatars/hk/chan-siuto.png',
-  'assets/a1/avatars/hk/sing.png',
-  'assets/a1/avatars/hk/lung-five.png',
-  'assets/a1/avatars/hk/lung-nine.png',
-  'assets/a1/avatars/hk/hoi-tong.png',
-];
-const AVATAR_NAMES = ['像素头像1','像素头像2','像素头像3','像素头像4','像素头像5','像素头像6','高进','陈小刀','阿星','龙五','龙九','海棠'];
-function avatarPng(seat) {
-  const player = state && state.players.find(p => p.seat === seat);
-  const id = player && Number.isInteger(player.avatarId) && AVATAR_PNGS[player.avatarId] ? player.avatarId : ((seat % 6) + 6) % 6;
-  return AVATAR_PNGS[id];
-}
+const avatarPng = (seat) => avatarPngFor(state, seat);
 
 /** 座位围绕椭圆分布，自己固定在底部（Hero Dock），其余席位在桌沿顺时针排布：
  *  1=左下 2=左上 3=顶部 4=右上 5=右下（6 人时与 A1 效果图一致）。
@@ -1364,57 +938,8 @@ window.addEventListener('resize', () => {
   betResizeTimer = setTimeout(() => { if (state) renderBets(); }, 150);
 });
 
-const RANK_LABEL = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' };
-const SUIT_CHAR = { s: '♠', h: '♥', d: '♦', c: '♣' };
-/** deal=true 时带发牌入场动画（仅新增的公共牌使用，避免全量重绘闪烁） */
-function cardEl(c, deal) {
-  const el = document.createElement('div');
-  el.className = 'card' + (deal ? ' deal' : '') + (c.s === 'h' || c.s === 'd' ? ' red' : '');
-  const r = RANK_LABEL[c.r] || c.r;
-  const s = SUIT_CHAR[c.s];
-  el.innerHTML = `<span class="idx"><b>${r}</b><i>${s}</i></span><span class="pip">${s}</span><span class="idx flip"><b>${r}</b><i>${s}</i></span>`;
-  return el;
-}
-
-const cardKey = (c) => c.r + '_' + c.s;
-const COMMUNITY_SLOTS = 5;
-let communityKeys = [];
-/** 公共牌固定 5 个槽位：已发的填白底真牌，未发的留暗色空位 */
-function renderCommunity() {
-  const box = document.getElementById('community');
-  const keys = state.community.map(cardKey);
-  let prevKeys = communityKeys;
-  const isPrefix = keys.length >= prevKeys.length &&
-    prevKeys.every((k, i) => keys[i] === k);
-  if (!isPrefix) prevKeys = []; // 新一局：全部按新牌处理
-
-  while (box.children.length < COMMUNITY_SLOTS) {
-    const slot = document.createElement('div');
-    slot.className = 'card-slot';
-    box.appendChild(slot);
-  }
-  while (box.children.length > COMMUNITY_SLOTS) {
-    box.removeChild(box.lastChild);
-  }
-
-  for (let i = 0; i < COMMUNITY_SLOTS; i++) {
-    const slot = box.children[i];
-    const want = i < keys.length ? keys[i] : null;
-    if ((slot.dataset.key || null) === want) continue;
-    if (!want) {
-      slot.dataset.key = '';
-      slot.className = 'card-slot empty';
-      slot.innerHTML = '';
-    } else {
-      slot.dataset.key = want;
-      slot.className = 'card-slot filled';
-      slot.innerHTML = '';
-      slot.appendChild(cardEl(state.community[i], i >= prevKeys.length));
-    }
-  }
-  if (keys.length > prevKeys.length) sfx.deal();
-  communityKeys = keys;
-}
+const renderCommunityCards = createCommunityRenderer({ onDeal: () => sfx.deal() });
+function renderCommunity() { renderCommunityCards(state); }
 
 // ---------------- Hero 区 & 操作 ----------------
 function renderMyArea() {
@@ -1428,9 +953,15 @@ function renderMyArea() {
 
   if (me && me.hole && me.hole.length && state.stage !== 'waiting') {
     myCards.classList.remove('hidden');
-    myCards.innerHTML = '';
-    me.hole.forEach((c) => myCards.appendChild(cardEl(c)));
+    const nextHoleKey = `${state.code || ''}|${state.handNumber || 0}|${me.hole.map((c) => `${c.r}_${c.s}`).join(',')}`;
+    if (myCards._holeKey !== nextHoleKey) {
+      const animateDeal = myCards._holeKey !== undefined && myCards._holeKey !== '';
+      myCards._holeKey = nextHoleKey;
+      myCards.innerHTML = '';
+      me.hole.forEach((c) => myCards.appendChild(cardEl(c, animateDeal)));
+    }
   } else {
+    myCards._holeKey = '';
     myCards.classList.add('hidden');
   }
 
@@ -1617,20 +1148,20 @@ function updateActionBar(me) {
       btn.title = '';
       btn.setAttribute('aria-label', labels[preset]);
     }
+    let targetValue = maxRaiseTo;
+    if (preset === 'allin') {
+      targetValue = maxRaiseTo;
+    } else if (opening && PRESET_BLINDS[preset]) {
+      targetValue = openingValue;
+    } else if (PRESET_FRAC[preset]) {
+      const potAfterCall = state.pot + toCall;
+      const target = state.currentBet + Math.ceil(potAfterCall * PRESET_FRAC[preset]);
+      targetValue = Math.max(minRaiseTo, Math.min(maxRaiseTo, target));
+    }
+    btn.dataset.presetValue = String(targetValue);
     btn.onclick = () => {
-      let v;
-      if (preset === 'allin') {
-        v = maxRaiseTo;
-      } else if (opening && PRESET_BLINDS[preset]) {
-        v = openingValue;
-      } else {
-        const frac = PRESET_FRAC[preset];
-        if (!frac) return;
-        const potAfterCall = state.pot + toCall;
-        const target = state.currentBet + Math.ceil(potAfterCall * frac);
-        v = Math.max(minRaiseTo, Math.min(maxRaiseTo, target));
-      }
-      slider.value = v; input.value = v;
+      if (preset !== 'allin' && !(opening && PRESET_BLINDS[preset]) && !PRESET_FRAC[preset]) return;
+      slider.value = targetValue; input.value = targetValue;
       renderRaiseExplanation();
       if (adjustment) document.getElementById('raise-explanation').textContent += ` ${adjustment}。`;
     };
@@ -1657,11 +1188,22 @@ function renderRaiseExplanation() {
   confirm.disabled = invalid;
   input.setAttribute('aria-invalid', String(invalid));
   if (invalid) {
+    if (typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('.preset').forEach((btn) => {
+        if (btn && btn.classList) btn.classList.remove('is-selected');
+      });
+    }
     document.getElementById('raise-explanation').textContent = '请填写整数筹码，再确认下注。';
     return;
   }
   const amounts = PokerExplanations.actionAmounts(state, me, allInIntent
     ? me.roundBet + me.chips : document.getElementById('raise-slider').value);
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('.preset').forEach((btn) => {
+      if (!btn || !btn.classList || !btn.dataset) return;
+      btn.classList.toggle('is-selected', !allInIntent && btn.dataset.presetValue === String(amounts.total));
+    });
+  }
   const isAllIn = amounts.extra === me.chips;
   if (confirm.firstChild?.nodeType === Node.TEXT_NODE) {
     confirm.firstChild.textContent = isAllIn ? '确认全押 ' : state.currentBet === 0 ? '确认下注到 ' : '确认加注到 ';
@@ -1836,35 +1378,27 @@ function flashTip(msg) {
 
 // ---------------- 日志 ----------------
 function renderLogs() {
-  const ul = document.getElementById('log-list');
-  ul.innerHTML = '';
-  state.logs.forEach((line) => {
-    const li = document.createElement('li');
-    li.textContent = line;
-    ul.appendChild(li);
-  });
-  ul.scrollTop = ul.scrollHeight;
+  renderLogsList(state);
 }
 
 function renderChats() {
   const chats = (state && Array.isArray(state.chatMessages)) ? state.chatMessages : [];
   const ul = document.getElementById('chat-list');
-  ul.innerHTML = chats.length ? chats.map((message) => `
+  const latestId = chats.length ? chats[chats.length - 1].id : 0;
+  const nextKey = `${state?.code || ''}|${mySeat}|${chats.length}|${latestId}`;
+  if (ul._chatsKey !== nextKey) {
+    const mineLatest = chats.length > 0 && chats[chats.length - 1].seat === mySeat;
+    const nearBottom = !ul._chatsKey || mineLatest || (ul.scrollHeight - ul.scrollTop - ul.clientHeight < 36);
+    ul._chatsKey = nextKey;
+    ul.innerHTML = chats.length ? chats.map((message) => `
     <li class="${message.seat === mySeat ? 'mine' : ''}">
       <span>${escapeHtml(message.name)}</span>
       <p>${escapeHtml(message.text)}</p>
     </li>`).join('') : '<li class="chat-empty">还没有消息，先打个招呼吧</li>';
-  ul.scrollTop = ul.scrollHeight;
-
-  const latestId = chats.length ? chats[chats.length - 1].id : 0;
-  if (panelMode === 'chat' && !logPanel.classList.contains('collapsed')) {
-    seenChatId = latestId;
-    chatUnread.classList.add('hidden');
-    logToggleBtn.classList.remove('has-unread');
-  } else if (latestId > seenChatId) {
-    chatUnread.classList.remove('hidden');
-    logToggleBtn.classList.add('has-unread');
+    if (nearBottom) ul.scrollTop = ul.scrollHeight;
   }
+
+  syncChatUnread(latestId);
   chatDelivery.setReadyRoom(state?.code, mySeat >= 0 && !!state?.players[mySeat]?.connected && socket.connected);
 }
 
@@ -1937,6 +1471,7 @@ function closeResultDetail() {
 }
 resultCloseTopBtn.addEventListener('click', closeResultDetail);
 document.getElementById('btn-result-close').addEventListener('click', closeResultDetail);
+resultOverlay.addEventListener('click', (event) => { if (event.target === resultOverlay) closeResultDetail(); });
 
 let nextHandMonoDeadline = 0;
 function syncNextHandDeadline() {
@@ -1982,6 +1517,8 @@ function updateNextHandCountdownText() {
 function renderResults() {
   const isCurrentResult = state.stage === 'handover' && !!state.results;
   const r = isCurrentResult ? state.results : state.lastResult;
+  const tableEl = document.getElementById('table');
+  if (tableEl) tableEl.classList.toggle('showdown-handover', !!(isCurrentResult && !r.forfeit));
   if (!r) {
     stopNextHandCountdown();
     const wasOpen = resultDetailOpen;
@@ -2074,7 +1611,7 @@ function renderResults() {
           <div class="winner-info">
             <div class="winner-name"><b>${escapeHtml(w.name)}</b> ${winnerAmountLabel(w)}</div>
             ${w.handName ? `<div class="hand-name">牌型: ${escapeHtml(w.handName)}</div>` : '<div class="hand-name">对手全部弃牌</div>'}
-            ${winnerCardsHtml(w, r.community)}
+            ${winnerCardsHtml(w, r.community || state.community)}
           </div>
         </div>`).join('')}
     `;
@@ -2220,31 +1757,6 @@ function renderSession() {
   }).join('');
 }
 
-/** 赢家的 7 张牌（底牌+公共牌），高亮实际获胜的 5 张 */
-function winnerCardsHtml(w, community = state.community) {
-  if (w.voluntaryCards && w.voluntaryCards.length) return '<div class="hand-name">自愿亮牌</div><div class="win-cards">' + w.voluntaryCards.map(e => `<span>${e.index === 0 ? '左' : '右'}张${miniCardsHtml([e.card], [])}</span>`).join('') + '</div>';
-  if (!w.hole || !w.hole.length || !community || !community.length || !w.bestCards) return '';
-  const bestKeys = new Set(w.bestCards.map((c) => c.r + '_' + c.s));
-  const all = [...w.hole, ...community];
-  return '<div class="win-cards">' + all.map((c) => {
-    const el = cardEl(c, false);
-    if (bestKeys.has(c.r + '_' + c.s)) el.classList.add('hl');
-    el.classList.add('mini');
-    return el.outerHTML;
-  }).join('') + '</div>';
-}
-
-function miniCardsHtml(cards, highlighted = cards) {
-  if (!Array.isArray(cards) || !cards.length) return '';
-  const keys = new Set((highlighted || []).map((c) => c.r + '_' + c.s));
-  return cards.map((c) => {
-    const el = cardEl(c, false);
-    el.classList.add('mini');
-    if (keys.has(c.r + '_' + c.s)) el.classList.add('hl');
-    return el.outerHTML;
-  }).join('');
-}
-
 function renderShowdownReview(r) {
   const box = document.getElementById('result-showdown');
   const players = Array.isArray(r.showdown) ? r.showdown : [];
@@ -2287,55 +1799,8 @@ document.getElementById('btn-next-hand').onclick = () => {
   });
 };
 
-// ---------------- 表情快捷互动 ----------------
-// 手机端是底部弹层，PC 端是同一克制入口旁的轻量浮层，不再常驻一排。
-const EMOJI_LIST = ['😀', '😂', '😭', '👍', '🎉', '🤔', '😈', '🔥'];
-const emojiBar = document.getElementById('emoji-bar');
-const emojiToggle = document.getElementById('emoji-toggle');
-function setEmojiOpen(open) {
-  emojiBar.classList.toggle('open', open);
-  emojiToggle.setAttribute('aria-expanded', String(open));
-}
-emojiToggle.addEventListener('click', () => {
-  setEmojiOpen(!emojiBar.classList.contains('open'));
-});
-document.addEventListener('click', (e) => {
-  const wrap = document.getElementById('emoji-wrap');
-  if (emojiBar.classList.contains('open') && wrap && !wrap.contains(e.target)) setEmojiOpen(false);
-});
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') setEmojiOpen(false);
-});
-EMOJI_LIST.forEach((e) => {
-  const b = document.createElement('button');
-  b.className = 'emoji-btn';
-  b.textContent = e;
-  b.onclick = () => {
-    socket.emit('emoji', { emoji: e }, () => {});
-    setEmojiOpen(false); // 发送后收起弹层（PC 一排形态不受 open 类影响）
-    // 本端即时反馈（服务端会广播回来，靠 seat 匹配去重太繁琐，本地直接展示）
-    if (mySeat >= 0) showEmojiBubble(mySeat, e);
-  };
-  emojiBar.appendChild(b);
-});
-socket.on('emoji', ({ seat, emoji }) => {
-  if (seat !== mySeat) showEmojiBubble(seat, emoji); // 自己的已在点击时展示
-});
-function showEmojiBubble(seat, emoji) {
-  const seatEl = seat === mySeat
-    ? document.querySelector('#hero-seat .seat-card')
-    : document.querySelector(`.seat[data-seat="${seat}"]`);
-  if (!seatEl || !state || state.stage === 'waiting') return;
-  // 同一座位连发时先清掉上一个，避免堆叠
-  const prev = seatEl.querySelector('.emoji-bubble');
-  if (prev) prev.remove();
-  const b = document.createElement('div');
-  b.className = 'emoji-bubble';
-  b.textContent = emoji;
-  seatEl.appendChild(b);
-  setTimeout(() => b.remove(), 1600);
-  tone(880, 0.08, 0, 'sine', 0.05);
-}
+// ---------------- 表情快捷互动（详见 emoji-ui.js） ----------------
+initEmojiUI({ socket, getState: () => state, getMySeat: () => mySeat, tone });
 
 function renderNextHandStatus() {
   const paused = !!state.nextHandPaused;
@@ -2368,48 +1833,6 @@ function exportSession() {
 document.getElementById('btn-export-session').onclick = exportSession;
 document.getElementById('btn-session-export').onclick = exportSession;
 
-function renderIdentityControls() {
-  const me = state.players.find(p => p.seat === mySeat);
-  const panel = document.getElementById('identity-controls');
-  panel.classList.toggle('hidden', !me || state.stage !== 'waiting' || state.handNumber !== 0);
-  if (!me) return;
-  const canMove = state.stage === 'waiting' && state.handNumber === 0;
-  const select = document.getElementById('identity-seat');
-  select.disabled = !canMove;
-  select.innerHTML = Array.from({length:6}, (_,i) => {
-    const occupant = state.players.find(p => !p.left && p.lobbySeat === i);
-    return `<option value="${i}" ${i === me.lobbySeat ? 'selected' : ''} ${occupant && occupant !== me ? 'disabled' : ''}>${i+1}号座位${occupant ? (occupant === me ? '（我）' : '（有人）') : '（空位）'}</option>`;
-  }).join('');
-  document.getElementById('identity-seat-tip').textContent = canMove ? '座号按顺时针排列，首次开局后固定。' : '已开局，座位固定。';
-  document.querySelectorAll('[data-avatar-id]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.avatarId) === me.avatarId)));
-}
-const avatarChoices = document.getElementById('identity-avatars');
-avatarChoices.innerHTML = [{label:'原像素头像',start:0,end:6},{label:'港片人物',start:6,end:12}].map(group => `<fieldset class="avatar-group"><legend>${group.label}</legend><div class="avatar-options ${group.start ? 'hk-options' : ''}">${AVATAR_PNGS.slice(group.start,group.end).map((src,idx) => {
-  const i = idx + group.start;
-  return `<button type="button" data-avatar-id="${i}" aria-label="${AVATAR_NAMES[i]}" title="${AVATAR_NAMES[i]}"><img loading="lazy" decoding="async" src="${src}" width="38" height="38" alt="" />${group.start ? `<span>${AVATAR_NAMES[i]}</span>` : ''}</button>`;
-}).join('')}</div></fieldset>`).join('');
-avatarChoices.onclick = e => {
-  const b = e.target.closest('[data-avatar-id]');
-  if (b) emitRoomCommand('choose_avatar', {avatarId:Number(b.dataset.avatarId)}, r => { if (!r.ok) flashTip(r.err); });
-};
-document.getElementById('identity-seat').onchange = e => emitRoomCommand('choose_seat', {seat:Number(e.target.value)}, r => { if (!r.ok) { alert(r.err); renderIdentityControls(); } }, { onError: (msg) => { alert(msg); renderIdentityControls(); } });
-
-function renderWinnerShowControls() {
-  const box = document.getElementById('winner-show-controls');
-  const winner = state.results && state.results.forfeit && state.results.pots[0].winners[0];
-  const allowed = state.stage === 'handover' && winner && winner.seat === mySeat;
-  box.classList.toggle('hidden', !allowed);
-  if (!allowed) { box.innerHTML = ''; return; }
-  const shown = (winner.voluntaryCards || []).map(e => e.index);
-  box.innerHTML = '<span>自愿亮牌</span>' + [[0,'左张'],[1,'右张'],[2,'两张']].map(([i,label]) => `<button type="button" class="btn btn-ghost btn-small" data-show-index="${i}" data-show-hand="${state.handNumber}" ${i === 2 ? (shown.length === 2 ? 'disabled' : '') : (shown.includes(i) ? 'disabled' : '')}>${label}${shown.includes(i) ? '已亮' : ''}</button>`).join('');
-}
-document.getElementById('winner-show-controls').onclick = e => {
-  const b = e.target.closest('[data-show-index]');
-  if (!b) return;
-  const i = Number(b.dataset.showIndex);
-  emitRoomCommand('show_winner_cards', {handNumber:Number(b.dataset.showHand), indices:i === 2 ? [0,1] : [i]}, r => { if (!r.ok) flashTip(r.err); }, { key: `show_winner_cards:${i}` });
-};
-
 function isForfeitIntermission() { return state && state.stage === 'handover' && state.results && state.results.forfeit; }
 function forfeitStatus() {
   if(state.tournament?.status==='finished')return '锦标赛已结束';
@@ -2417,101 +1840,29 @@ function forfeitStatus() {
   if (state.nextHandDeadline) return `下一局 ${nextHandRemainingSeconds()} 秒`;
   return '等待玩家就绪';
 }
-// 动画去重只用内存；首次当前手快照作为基线，刷新/重连不重播已亮牌。
-const revealSeen = new Set();
-const revealHands = new Set();
-function renderForfeitShowcase() {
-  const active = isForfeitIntermission();
-  document.getElementById('table').classList.toggle('forfeit-intermission', !!active);
-  document.getElementById('play-stage').classList.toggle('forfeit-summary', !!active);
-  const panel = document.getElementById('forfeit-showcase');
-  panel.classList.toggle('hidden', !active);
-  if (!active) { panel.innerHTML=''; delete panel.dataset.key; return; }
-  const winner = state.results.pots[0].winners[0];
-  const shown = winner.voluntaryCards || [];
-  const handKey = `${state.code}:${state.handNumber}`;
-  const firstSnapshot = !revealHands.has(handKey);
-  revealHands.add(handKey);
-  const key = handKey + JSON.stringify(shown);
-  if (panel.dataset.key === key) return;
-  panel.dataset.key=key;
-  const amount = Number.isFinite(winner.amountWon) ? winner.amountWon : state.results.pots[0].amount;
-  panel.innerHTML=`<div class="showcase-owner"><img src="${avatarPng(winner.seat)}" alt="" /><b>${escapeHtml(winner.name)}</b><span>分得 ${amount}</span></div><div class="showcase-cards"></div>`;
-  const slots=panel.querySelector('.showcase-cards');
-  for (let index=0;index<2;index++) {
-    const entry=shown.find(e=>e.index===index);
-    const slot=document.createElement('div');slot.className='showcase-slot';slot.setAttribute('aria-label',`${index===0?'左':'右'}张${entry?'已公开':'未公开'}`);
-    if(entry) {
-      slot.appendChild(cardEl(entry.card,false));
-      const seenKey=handKey+':'+index;
-      if(!firstSnapshot && !revealSeen.has(seenKey)) slot.classList.add('reveal-flip');
-      revealSeen.add(seenKey);
-    } else {
-      const back=document.createElement('img');back.src='assets/a1/card-back.png';back.alt='未公开';back.className='showcase-back';slot.appendChild(back);
-    }
-    slots.appendChild(slot);
-  }
-
-}
+// 动画去重只用内存；身份与弃牌展示逻辑详见 identity-ui.js
+const {
+  renderIdentityControls, renderWinnerShowControls, renderForfeitShowcase,
+} = createIdentityUI({
+  getState: () => state,
+  getMySeat: () => mySeat,
+  isForfeitIntermission,
+  emitRoomCommand,
+  flashTip,
+  AVATAR_PNGS,
+  AVATAR_NAMES,
+  avatarPng,
+  escapeHtml,
+  cardEl,
+});
 setInterval(()=>{if(isForfeitIntermission()) document.getElementById('next-hand-status').textContent=forfeitStatus();},1000);
 
-
-// 鱿鱼仅使用服务器公开的标记与资产，不读取或推测底牌。
-let squidSeenRoom='', squidSeenSeq=null;
-const squidGlow=new Map();
-function updateSquidMarks(){
-  const s=state.squid;if(!s)return;
-  if(squidSeenRoom!==state.code){squidSeenRoom=state.code;squidSeenSeq=null;squidGlow.clear();}
-  const history=s.history||[],seq=history.at(-1)?.seq||0;
-  if(squidSeenSeq!==null)for(const e of history)if(e.seq>squidSeenSeq&&e.type==='mark')squidGlow.set(e.name,Date.now());
-  squidSeenSeq=seq;
-}
-function squidMarkHtml(p){
-  const s=state.squid;if(!s?.enabled)return '';
-  let marked=s.current?.members.some(m=>m.name===p.name&&m.marked);
-  if(!s.current&&state.stage==='handover'&&state.results?.squidEvents?.some(e=>e.type==='payment'&&e.round===s.round))
-    marked=(s.history||[]).some(e=>e.round===s.round&&e.type==='mark'&&e.name===p.name);
-  if(!marked)return '';
-  const elapsed=Date.now()-(squidGlow.get(p.name)||0),glow=elapsed<650;
-  return `<span class="squid-mark${glow?' squid-glow':''}" ${glow?`style="animation-delay:-${elapsed}ms"`:''} title="本轮已得鱿鱼标记" aria-label="本轮已得鱿鱼标记">◆</span>`;
-}
-function squidEventText(e){
-  if(e.type==='round')return `第${e.round}轮开始：${e.names.join('、')}；末位需向其余每人支付 ${PokerExplanations.number(e.payment??e.bb)} 筹码，开轮每人先冻结 ${PokerExplanations.number((e.names.length-1)*(e.payment??e.bb))}。冻结仍属本人资产。`;
-  if(e.type==='mark')return `${e.name} 主池独赢，获得标记，本轮冻结筹码退回可用余额。解冻不是额外获利。`;
-  if(e.type==='payment')return `${e.from} 为本轮末位，从冻结筹码支付 ${PokerExplanations.number(e.total)}；${e.to.join('、')}各收 ${PokerExplanations.number(e.payment??e.bb)}（${e.to.length} 人 × ${PokerExplanations.number(e.payment??e.bb)}）。`;
-  return `第${e.round}轮取消并解冻：${e.reason}`;
-}
-function renderSquid(){
-  const s=state.squid||{enabled:false},safe=['waiting','handover'].includes(state.stage);
-  const progress=document.getElementById('squid-progress');
-  progress.classList.toggle('hidden',!s.enabled);
-  progress.textContent=s.current?`鱿鱼第${s.current.round}轮 · 已发${s.current.members.filter(m=>m.marked).length}/${s.current.members.length-1}`:`鱿鱼 · ${s.round?`第${s.round}轮已结束`:'等待开轮'}`;
-  const controls=document.getElementById('squid-controls');
-  controls.classList.toggle('hidden',!s.enabled||!state.isHost||!safe);
-  document.getElementById('btn-squid-cancel').classList.toggle('hidden',!s.current);
-  const roomPayment=document.getElementById('room-payment');
-  if(roomPayment.dataset.saved!==String(s.payment)){
-    if(document.activeElement!==roomPayment)roomPayment.value=s.payment;
-    roomPayment.dataset.saved=String(s.payment);
-  }
-  document.getElementById('squid-current-setting').textContent=s.current?`本轮向每人支付${s.current.payment}；下轮向每人支付${s.payment}。保存只改变下轮，本轮冻结和标记不变。`:`下轮向每人支付${s.payment}筹码。`;
-  document.querySelector('#room-setup summary').textContent=state.mode==='squid'?'鱿鱼德州 · 房间设置':state.tournament?'单桌锦标赛 · 房间设置':state.mode==='short'?'短牌德州 · 房间设置':'经典德州 · 房间设置';
-  document.getElementById('room-mode-info').textContent=state.mode==='squid'?'普通52张德州＋经典鱿鱼，3–6人。主池独赢得标记；一轮最多发人数−1个，最后未得标记者支付。玩法固定。':state.tournament?'单桌锦标赛，禁止补买和开赛后新入座。暂停下一手时升盲时钟继续；服务器重启不保留赛事。':state.mode==='short'?'短牌德州 36 张（去掉 2–5），2–6人。同花＞葫芦、三条＞顺子；A 的小顺子为 A-6-7-8-9。玩法固定，不能切换。':'普通52张德州扑克，2–6人。玩法固定。';
-  const c=cfg();
-  document.getElementById('room-settings-info').textContent=`起始${c.startChips} · 盲注${c.smallBlind}/${c.bigBlind} · 行动${c.actionTime}秒 · 局间${c.nextHandDelay}秒 · ${c.rebuyAllowed===false?'禁止':'允许'}重买`;
-  const preview=document.getElementById('room-payment-preview'),n=state.players.filter(p=>p.connected&&!p.sittingOut&&!p.left).length;
-  preview.classList.toggle('hidden',!s.enabled);
-  preview.textContent=s.current?`本轮${s.current.members.length}人，向每人支付${s.current.payment}，每人初始冻结${(s.current.members.length-1)*s.current.payment}；下轮向每人支付${s.payment}。新玩家下轮参加。`:n<3?`当前有效${n}人，不足3人，等待开轮。向每人支付${s.payment}。`:`当前有效${n}人：下轮末位总付${(n-1)*s.payment}，每人开轮冻结${(n-1)*s.payment}。实际以开轮人数为准。`;
-  const events=state.stage==='handover'?(state.results?.squidEvents||[]):[];
-  const payment=events.findLast(e=>e.type==='payment');
-  const last=(s.history||[]).at(-1);
-  const summary=document.getElementById('squid-summary');
-  summary.textContent=s.waitingReason||(payment?`鱿鱼：${payment.from} 付${payment.total} · 其余${payment.to.length}人各收${payment.payment??payment.bb}`:(safe&&last?.type==='cancel'?squidEventText(last):''));
-  summary.classList.toggle('hidden',!summary.textContent);
-  const r=state.stage==='handover'?state.results:state.lastResult;
-  const detail=document.getElementById('squid-result'),detailEvents=r?.squidEvents||[];
-  detail.classList.toggle('hidden',!detailEvents.length);
-  detail.innerHTML=detailEvents.length?`<h3>鱿鱼记录</h3>${detailEvents.map(e=>`<p>${escapeHtml(squidEventText(e))}</p>`).join('')}<p>本局净盈亏已含鱿鱼收付；底池分得金额仅为德州结算。冻结、解冻不计盈亏。</p>`:'';
-}
-document.getElementById('btn-squid-payment-save').onclick=()=>emitRoomCommand('set_squid_payment',{payment:Number(document.getElementById('room-payment').value)},r=>{if(!r.ok)flashTip(r.err||'保存失败');else flashTip('已保存，仅下一轮生效');});
-document.getElementById('btn-squid-cancel').onclick=()=>emitRoomCommand('cancel_squid_round',null,r=>{if(!r.ok)flashTip(r.err||'操作失败');});
+// 鱿鱼展示与房主控制（详见 squid-ui.js）
+const { updateSquidMarks, squidMarkHtml, renderSquid } = createSquidUI({
+  getState: () => state,
+  getCfg: cfg,
+  emitRoomCommand,
+  flashTip,
+  escapeHtml,
+  PokerExplanations,
+});
