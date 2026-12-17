@@ -59,6 +59,14 @@ assert.ok(html.indexOf('href="salon-theme.css"') > html.indexOf('href="style.css
 const salonCss = fs.readFileSync(path.join(root, 'public', 'salon-theme.css'), 'utf8');
 assert.match(salonCss, /#topbar\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*45;/s, '顶栏开启 backdrop-filter 时必须提升层叠上下文，避免下拉菜单被牌桌遮挡');
 assert.match(salonCss, /#conn-overlay\s*\{\s*z-index:\s*95;\s*\}/, '断线/房间关闭遮罩必须高于顶栏和弹窗');
+for (const id of ['btn-room-info', 'room-info-popover', 'seat-action-popover', 'decision-zone']) {
+  assert.ok(html.includes(`id="${id}"`), `缺少结构级交互容器：${id}`);
+}
+assert.equal((html.match(/class="mode-icon"/g) || []).length, 4, '建房四种玩法卡必须各自配有内联 SVG 徽标');
+assert.ok(salonCss.includes('.card .idx.flip { display: none; }'), '高定单索引牌面必须隐藏倒置角标');
+assert.ok(salonCss.includes('#hero-dock.is-raising #action-hint { display: none; }'), '手机加注抽屉打开时必须通过父容器类隐藏行动提示');
+assert.ok(salonCss.includes('#game[data-decision="mine"] .footer-buttons'), '己方回合必须收敛非决策底栏以保证零垂直跳动');
+assert.ok(salonCss.includes('grid-template-columns: minmax(0, 1fr);'), '手机竖屏牌桌舞台必须显式声明 1fr 列宽防止缩窄左偏');
 assert.ok(html.indexOf('href="mobile-view.css"') > html.indexOf('href="style.css"'), '手机显示样式必须在基础样式之后加载');
 assert.ok(client.includes('p.seat === mySeat') && client.includes('0.82'), '自己的下注筹码缺少桌面下沿专用锚点');
 assert.ok(client.includes('me.raiseAllowed !== false') && client.includes('未重新开放加注权'),

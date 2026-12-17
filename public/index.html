@@ -32,10 +32,10 @@
         <div class="create-scroll">
           <div id="create-unknown-slot"></div>
           <fieldset id="create-mode" class="mode-picker"><legend>选择玩法</legend>
-            <label class="mode-card"><input id="mode-classic" type="radio" name="create-mode" value="classic" checked /><span><b>经典德州</b><small>52张 · 2–6人</small><em>熟悉的无限注德州</em></span></label>
-            <label class="mode-card"><input id="mode-squid" type="radio" name="create-mode" value="squid" /><span><b>鱿鱼德州</b><small>52张 · 3–6人</small><em>叠加标记与末位支付</em></span></label>
-            <label class="mode-card"><input id="mode-tournament" type="radio" name="create-mode" value="tournament" /><span><b>单桌锦标赛</b><small>52张 · 2–6人</small><em>定时升盲，淘汰争冠</em></span></label>
-            <label class="mode-card"><input id="mode-short" type="radio" name="create-mode" value="short" /><span><b>短牌德州</b><small>36张 · 2–6人</small><em>去 2–5 · 同花＞葫芦</em></span></label>
+            <label class="mode-card"><input id="mode-classic" type="radio" name="create-mode" value="classic" checked /><span class="mode-card-body"><span class="mode-card-head"><svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="11" height="15" rx="2"/><path d="M14.5 7.5h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7"/><path d="M9 10.2c-.8 1.2-2.2 1.8-2.2 2.9a1.4 1.4 0 0 0 2.2 1.1 1.4 1.4 0 0 0 2.2-1.1c0-1.1-1.4-1.7-2.2-2.9Z"/><path d="M9 14.3v1.6"/></svg><b>经典德州</b></span><small>52张 · 2–6人</small><em>熟悉的无限注德州</em></span></label>
+            <label class="mode-card"><input id="mode-squid" type="radio" name="create-mode" value="squid" /><span class="mode-card-body"><span class="mode-card-head"><svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 7.5 10.2a4.5 4.5 0 0 0 9 0L12 3.5Z"/><path d="M9.5 14.5c-.4 2.2-1.4 4-2.5 5.2"/><path d="M12 14.8v5.7"/><path d="M14.5 14.5c.4 2.2 1.4 4 2.5 5.2"/><circle cx="10.4" cy="10.5" r=".7" fill="currentColor" stroke="none"/><circle cx="13.6" cy="10.5" r=".7" fill="currentColor" stroke="none"/></svg><b>鱿鱼德州</b></span><small>52张 · 3–6人</small><em>叠加标记与末位支付</em></span></label>
+            <label class="mode-card"><input id="mode-tournament" type="radio" name="create-mode" value="tournament" /><span class="mode-card-body"><span class="mode-card-head"><svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5h10v4a5 5 0 0 1-10 0v-4Z"/><path d="M7 6.5H4.5a2 2 0 0 0 0 4H7"/><path d="M17 6.5h2.5a2 2 0 0 1 0 4H17"/><path d="M12 13.5v4.5"/><path d="M8.5 19.5h7"/></svg><b>单桌锦标赛</b></span><small>52张 · 2–6人</small><em>定时升盲，淘汰争冠</em></span></label>
+            <label class="mode-card"><input id="mode-short" type="radio" name="create-mode" value="short" /><span class="mode-card-body"><span class="mode-card-head"><svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 4h8l3.5 3.5V18a2 2 0 0 1-2 2h-9.5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M14.5 4v3.5H18"/><path d="M8.4 10.6h2.2l-1.2 1.7a1.3 1.3 0 1 1-1.3 2.1"/><path d="M15.4 10.8a1.3 1.3 0 0 0-2.1 1v2.1a1.3 1.3 0 1 0 2.6 0 1.2 1.2 0 0 0-2.4-.2"/></svg><b>短牌德州</b></span><small>36张 · 2–6人</small><em>去 2–5 · 同花＞葫芦</em></span></label>
           </fieldset>
           <p id="create-mode-tip" class="mode-fixed">玩法创建后固定。</p>
           <p id="create-short-note" class="mode-note hidden">36 张（去掉 2、3、4、5）；同花＞葫芦、三条＞顺子；A 的小顺子为 A-6-7-8-9。盲注与行动顺序与经典一致。</p>
@@ -102,7 +102,35 @@
             <button id="btn-leave" class="menu-danger" role="menuitem">退出房间</button>
           </div>
         </div>
-        <span class="room-meta">房间号 <b id="room-code-display"></b></span>
+        <div class="room-info-wrap">
+          <button id="btn-room-info" type="button" class="room-meta room-info-btn" aria-haspopup="true" aria-expanded="false" aria-controls="room-info-popover" title="房间玩法、设置与房主控制">
+            <span id="room-mode-badge" class="room-mode-badge">经典</span>
+            <span class="room-code-label">房号</span>
+            <b id="room-code-display"></b>
+            <span class="room-chevron" aria-hidden="true">▾</span>
+          </button>
+          <div id="room-info-popover" class="hidden" role="region" aria-label="房间玩法与房主控制">
+            <details id="room-setup" open>
+              <summary>房间玩法与设置</summary>
+              <p id="room-mode-info"></p>
+              <p id="room-settings-info"></p>
+              <p id="room-payment-preview" class="hidden"></p>
+            </details>
+            <details id="squid-controls" class="hidden" open>
+              <summary>下轮支付额与取消本轮</summary>
+              <p id="squid-current-setting"></p>
+              <label>下轮末位向每人支付<input id="room-payment" type="number" min="1" max="1000000" step="1" inputmode="numeric" /></label>
+              <div class="squid-control-actions">
+                <button id="btn-squid-payment-save" class="btn btn-secondary btn-small">保存下轮支付额</button>
+                <button id="btn-squid-cancel" class="btn btn-secondary btn-small hidden">取消本轮并解冻</button>
+              </div>
+              <p id="squid-control-tip">玩法固定；金额只对下一轮生效。取消本轮解冻后，下次发牌前尝试新轮。</p>
+            </details>
+            <div class="room-popover-actions">
+              <button id="btn-pause-next" class="btn btn-secondary btn-small hidden">暂停下一局</button>
+            </div>
+          </div>
+        </div>
         <span class="topbar-sep" aria-hidden="true"></span>
         <span class="blinds" id="blinds-info">盲注 10/20</span>
         <span id="hand-info"></span>
@@ -139,77 +167,74 @@
           <div id="seats"></div>
         </div>
 
-        <!-- Hero 一体化：席位 + 手牌 + 倒计时 + 操作区，同一结构锚点 -->
+        <!-- 点击对手席位弹出的轻量信息与房主管理浮层 -->
+        <div id="seat-action-popover" class="hidden" role="dialog" aria-label="玩家信息与管理"></div>
+
+        <!-- Hero 一体化：席位 + 手牌 + 倒计时/表情 + 零抖动操作台 -->
         <div id="hero-dock">
           <div id="hero-row">
             <div id="hero-seat"></div>
             <div id="my-cards" class="hidden"></div>
-            <div id="turn-timer" class="hidden"></div>
-          </div>
-          <div id="winner-show-controls" class="hidden" aria-label="自愿公开底牌"></div>
-          <div id="action-hint" class="hidden" aria-live="polite"></div>
-          <div id="action-bar" class="hidden">
-            <div id="raise-scrim" aria-hidden="true"></div>
-            <div id="raise-panel" class="hidden">
-              <div class="raise-head">
-                <span class="raise-label" id="raise-label">加注到</span>
-                <input id="raise-input" type="number" step="1" inputmode="numeric" aria-label="本轮合计下注到" aria-describedby="raise-explanation" />
-              </div>
-              <p id="raise-explanation" aria-live="polite"></p>
-              <div class="raise-presets" role="group" aria-label="快捷加注">
-                <button class="btn preset" data-preset="third">1/3池</button>
-                <button class="btn preset" data-preset="half">1/2池</button>
-                <button class="btn preset" data-preset="twothird">2/3池</button>
-                <button class="btn preset" data-preset="pot">满池</button>
-                <button class="btn preset" data-preset="allin">全押</button>
-              </div>
-              <div class="raise-slider-row">
-                <button id="raise-dec" class="step-btn" aria-label="减少加注额">−</button>
-                <input id="raise-slider" type="range" min="0" max="0" step="10" value="0" aria-label="加注额" />
-                <button id="raise-inc" class="step-btn" aria-label="增加加注额">＋</button>
-              </div>
-              <div class="raise-range"><span id="raise-min-label"></span><span id="raise-max-label"></span></div>
-              <div class="raise-actions">
-                <button id="btn-raise-cancel" class="btn btn-ghost">取消</button>
-                <button id="btn-raise-confirm" class="btn btn-raise">确认加注 <span id="raise-confirm-value">0</span></button>
+            <div class="hero-right-slot">
+              <div id="turn-timer" class="hidden"></div>
+              <div id="emoji-wrap" class="emoji-wrap">
+                <button id="emoji-toggle" class="icon-btn hidden" aria-label="表情互动" aria-haspopup="true"
+                        aria-controls="emoji-bar" aria-expanded="false">
+                  <img src="assets/a1/icons/emoji-smile.svg" alt="" />
+                </button>
+                <div id="emoji-bar" class="hidden" role="group" aria-label="选择表情"></div>
               </div>
             </div>
-            <div id="action-buttons">
-              <button id="btn-fold" class="btn btn-danger">弃牌</button>
-              <button id="btn-check-call" class="btn btn-call">过牌</button>
-              <button id="btn-toggle-raise" class="btn btn-raise">加注</button>
-              <button id="btn-allin" class="btn btn-allin">全押</button>
-            </div>
           </div>
-          <details id="identity-controls" class="hidden"><summary>我的头像与座位</summary><div id="identity-avatars"></div><label>我的座位 <select id="identity-seat"></select></label><p id="identity-seat-tip"></p></details>
+          <div id="decision-zone">
+            <div id="winner-show-controls" class="hidden" aria-label="自愿公开底牌"></div>
+            <div id="action-hint" class="hidden" aria-live="polite"></div>
+            <div id="action-bar" class="hidden">
+              <div id="raise-scrim" aria-hidden="true"></div>
+              <div id="raise-panel" class="hidden">
+                <div class="raise-head">
+                  <span class="raise-label" id="raise-label">加注到</span>
+                  <input id="raise-input" type="number" step="1" inputmode="numeric" aria-label="本轮合计下注到" aria-describedby="raise-explanation" />
+                </div>
+                <p id="raise-explanation" aria-live="polite"></p>
+                <div class="raise-presets" role="group" aria-label="快捷加注">
+                  <button class="btn preset" data-preset="third">1/3池</button>
+                  <button class="btn preset" data-preset="half">1/2池</button>
+                  <button class="btn preset" data-preset="twothird">2/3池</button>
+                  <button class="btn preset" data-preset="pot">满池</button>
+                  <button class="btn preset" data-preset="allin">全押</button>
+                </div>
+                <div class="raise-slider-row">
+                  <button id="raise-dec" class="step-btn" aria-label="减少加注额">−</button>
+                  <input id="raise-slider" type="range" min="0" max="0" step="10" value="0" aria-label="加注额" />
+                  <button id="raise-inc" class="step-btn" aria-label="增加加注额">＋</button>
+                </div>
+                <div class="raise-range"><span id="raise-min-label"></span><span id="raise-max-label"></span></div>
+                <div class="raise-actions">
+                  <button id="btn-raise-cancel" class="btn btn-ghost">取消</button>
+                  <button id="btn-raise-confirm" class="btn btn-raise">确认加注 <span id="raise-confirm-value">0</span></button>
+                </div>
+              </div>
+              <div id="action-buttons">
+                <button id="btn-fold" class="btn btn-danger">弃牌</button>
+                <button id="btn-check-call" class="btn btn-call">过牌</button>
+                <button id="btn-toggle-raise" class="btn btn-raise">加注</button>
+                <button id="btn-allin" class="btn btn-allin">全押</button>
+              </div>
+            </div>
+            <div class="footer-buttons">
+              <button id="btn-invite" class="btn btn-secondary hidden">邀请好友</button>
+              <button id="btn-start" class="btn btn-primary hidden">开始游戏</button>
+              <button id="btn-rebuy" class="btn btn-warning hidden">重新买入（补充 2000 筹码）</button>
+              <button id="btn-sit-back" class="btn btn-primary hidden">坐回</button>
+              <button id="btn-result-detail" class="btn btn-secondary hidden">查看本局详情</button>
+            </div>
+            <div id="waiting-tip"></div>
+          </div>
+          <details id="identity-controls" class="hidden"><summary>更换头像与座位</summary><div id="identity-avatars"></div><label>我的座位 <select id="identity-seat"></select></label><p id="identity-seat-tip"></p></details>
           <div id="next-hand-status" aria-live="polite"></div>
           <div id="tournament-bar" class="hidden"><span class="tournament-clock-copy"><span id="tournament-clock"></span><span id="tournament-clock-compact" aria-hidden="true"></span></span><button id="btn-tournament-open" type="button" class="btn btn-secondary btn-small">比赛名次</button></div>
           <div id="squid-summary" class="hidden" aria-live="polite"></div>
-          <details id="room-setup"><summary>房间玩法与设置</summary><p id="room-mode-info"></p><p id="room-settings-info"></p><p id="room-payment-preview" class="hidden"></p></details>
-          <details id="squid-controls" class="hidden">
-            <summary>下轮支付额与取消本轮</summary>
-            <p id="squid-current-setting"></p>
-            <label>下轮末位向每人支付<input id="room-payment" type="number" min="1" max="1000000" step="1" inputmode="numeric" /></label>
-            <button id="btn-squid-payment-save" class="btn btn-secondary btn-small">保存下轮支付额</button>
-            <button id="btn-squid-cancel" class="btn btn-secondary btn-small hidden">取消本轮并解冻</button>
-            <p id="squid-control-tip">玩法固定；金额只对下一轮生效。取消本轮解冻后，下次发牌前尝试新轮。</p>
-          </details>
-          <div class="footer-buttons">
-            <button id="btn-pause-next" class="btn btn-secondary hidden">暂停下一局</button>
-            <button id="btn-invite" class="btn btn-secondary hidden">邀请好友</button>
-            <button id="btn-start" class="btn btn-primary hidden">开始游戏</button>
-            <button id="btn-rebuy" class="btn btn-warning hidden">重新买入（补充 2000 筹码）</button>
-            <button id="btn-sit-back" class="btn btn-primary hidden">坐回</button>
-            <button id="btn-result-detail" class="btn btn-secondary hidden">查看本局详情</button>
-            <div id="emoji-wrap" class="emoji-wrap">
-              <button id="emoji-toggle" class="icon-btn hidden" aria-label="表情互动" aria-haspopup="true"
-                      aria-controls="emoji-bar" aria-expanded="false">
-                <img src="assets/a1/icons/emoji-smile.svg" alt="" />
-              </button>
-              <div id="emoji-bar" class="hidden" role="group" aria-label="选择表情"></div>
-            </div>
-          </div>
-          <div id="waiting-tip"></div>
         </div>
       </section>
 

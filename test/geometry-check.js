@@ -75,10 +75,10 @@ function seatPosition(index, total, L) {
   const angleDeg = 90 + (index / total) * 360;
   const rad = (angleDeg * Math.PI) / 180;
   const { narrow, veryNarrow, landscape } = L;
-  const rx = 44, ry = narrow ? (landscape ? 40 : 46) : 42; // 竖屏竖椭圆长轴
-  let x = Math.max(narrow ? 14 : 9, Math.min(narrow ? 86 : 91, 50 + Math.cos(rad) * rx));
-  let y = Math.max(narrow ? (landscape ? 11 : 8) : 9,
-                   Math.min(narrow ? (landscape ? 80 : 86) : 71, 50 + Math.sin(rad) * ry));
+  const rx = narrow ? 44 : 47.5, ry = narrow ? (landscape ? 40 : 46) : 45; // 桌面贴桌沿跨坐，竖屏沿竖椭圆长轴
+  let x = Math.max(narrow ? 14 : 7.5, Math.min(narrow ? 86 : 92.5, 50 + Math.cos(rad) * rx));
+  let y = Math.max(narrow ? (landscape ? 11 : 8) : 7.5,
+                   Math.min(narrow ? (landscape ? 80 : 86) : 74, 50 + Math.sin(rad) * ry));
   if (narrow && index !== 0 && (x <= 30 || x >= 70)) {
     if (landscape) y = y < 50 ? Math.min(y, 24) : Math.max(y, 88);
     else y = y < 50 ? Math.min(y, veryNarrow ? 24 : 26) : Math.max(y, veryNarrow ? 79 : 78);

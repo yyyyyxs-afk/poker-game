@@ -73,6 +73,12 @@ function createSquidUI({ getState, getCfg, emitRoomCommand, flashTip, escapeHtml
       state.mode === 'squid' ? '鱿鱼德州 · 房间设置'
         : state.tournament ? '单桌锦标赛 · 房间设置'
           : state.mode === 'short' ? '短牌德州 · 房间设置' : '经典德州 · 房间设置';
+    const modeBadge = doc.getElementById('room-mode-badge');
+    if (modeBadge) {
+      modeBadge.textContent = state.mode === 'squid' ? '鱿鱼'
+        : state.tournament ? '锦标赛'
+          : state.mode === 'short' ? '短牌' : '经典';
+    }
     doc.getElementById('room-mode-info').textContent =
       state.mode === 'squid' ? '普通52张德州＋经典鱿鱼，3–6人。主池独赢得标记；一轮最多发人数−1个，最后未得标记者支付。玩法固定。'
         : state.tournament ? '单桌锦标赛，禁止补买和开赛后新入座。暂停下一手时升盲时钟继续；服务器重启不保留赛事。'

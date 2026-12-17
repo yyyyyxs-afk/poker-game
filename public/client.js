@@ -23,9 +23,18 @@ const rulesTabs = [...document.querySelectorAll('[data-rules-tab]')];
 const rulesPanels = [...document.querySelectorAll('[data-rules-panel]')];
 let rulesReturnFocus = null;
 
-const { menuBtn, closeMenu, setLogCollapsed, syncChatUnread } = initHeaderAndPanels({
+const { menuBtn, closeMenu, closeRoomInfo, setLogCollapsed, syncChatUnread } = initHeaderAndPanels({
   getState: () => state,
   onRenderChats: () => renderChats(),
+  onLayoutChange: () => {
+    if (!state) return;
+    requestAnimationFrame(() => {
+      renderSeats();
+      renderBets();
+      if (raiseOpen && typeof positionRaisePanel === 'function') positionRaisePanel();
+      if (typeof syncSeatPopover === 'function') syncSeatPopover();
+    });
+  },
 });
 const { getTopOpenModal, restoreModalFocus } = createModalManager({
   getOverlays: () => [
@@ -303,6 +312,8 @@ function cleanupRoomSession() {
   clearInterval(tournamentClockTimer);
   tournamentClockTimer = null;
   closeMenu();
+  if (typeof closeRoomInfo === 'function') closeRoomInfo();
+  if (typeof closeSeatPopover === 'function') closeSeatPopover();
   sessionOverlay.classList.add('hidden');
   settingsOverlay.classList.add('hidden');
   resultOverlay.classList.add('hidden');
@@ -491,8 +502,20 @@ function render() {
     renderTournament();
     if (!sessionOverlay.classList.contains('hidden')) renderSession();
     renderSquid();
+    const gameEl = document.getElementById('game');
+    if (gameEl && gameEl.dataset) {
+      const me = state.players && state.players[mySeat];
+      const activeDecision = !!(me && !me.folded && !me.allIn && state.turnSeat === mySeat &&
+        ['preflop', 'flop', 'turn', 'river'].includes(state.stage));
+      gameEl.dataset.phase = state.stage || 'waiting';
+      gameEl.dataset.decision = activeDecision ? 'mine' : 'idle';
+      gameEl.dataset.host = state.isHost ? 'true' : 'false';
+      gameEl.dataset.mode = state.mode || 'classic';
+    }
+    if (typeof syncSeatPopover === 'function') syncSeatPopover();
     // 手牌、操作区和冻结提示都会影响桌面高度；全部更新后再量下注坐标。
     renderBets();
+    if (raiseOpen && typeof positionRaisePanel === 'function') positionRaisePanel();
   } catch (e) {
     // 渲染异常不应白屏：把错误显示在提示区，座位区保留上次内容
     console.error(e);
@@ -635,11 +658,11 @@ function seatPosition(index, total) {
   const narrow = w <= 900;
   const veryNarrow = narrow && w <= 420;
   const landscape = w > h;
-  const rx = 44;
-  const ry = narrow ? (landscape ? 40 : 46) : 42; // 竖屏竖椭圆长轴
-  let x = Math.max(narrow ? 14 : 9, Math.min(narrow ? 86 : 91, 50 + Math.cos(rad) * rx));
-  let y = Math.max(narrow ? (landscape ? 11 : 8) : 9,
-                   Math.min(narrow ? (landscape ? 80 : 86) : 71, 50 + Math.sin(rad) * ry));
+  const rx = narrow ? 44 : 47.5;
+  const ry = narrow ? (landscape ? 40 : 46) : 45; // 桌面贴桌沿跨坐，竖屏沿竖椭圆长轴
+  let x = Math.max(narrow ? 14 : 7.5, Math.min(narrow ? 86 : 92.5, 50 + Math.cos(rad) * rx));
+  let y = Math.max(narrow ? (landscape ? 11 : 8) : 7.5,
+                   Math.min(narrow ? (landscape ? 80 : 86) : 74, 50 + Math.sin(rad) * ry));
   // 手机侧翼席位：收在中央区同一侧之外（竖桌纵向余量足，嵌放即可）
   if (narrow && index !== 0 && (x <= 30 || x >= 70)) {
     if (landscape) {
@@ -690,69 +713,102 @@ function updateWinnerSeats() {
 
 function renderSeats() {
   const wrap = document.getElementById('seats');
-  wrap.innerHTML = '';
+  const existingBySeat = new Map();
+  wrap.querySelectorAll(':scope > .seat').forEach((el) => {
+    if (el.dataset.seat !== undefined) existingBySeat.set(Number(el.dataset.seat), el);
+  });
   const players = state.players;
+  const activeSeats = new Set();
   players.forEach((p) => {
     if (p.seat === mySeat) return; // 自己固定渲染在 Hero Dock
+    activeSeats.add(p.seat);
     const choosing = state.stage === 'waiting' && state.handNumber === 0;
     const total = choosing ? 6 : players.length;
     const mine = players.find(x => x.seat === mySeat);
     const relIdx = choosing ? (p.lobbySeat - (mine ? mine.lobbySeat : 0) + 6) % 6 : (p.seat - (mySeat >= 0 ? mySeat : 0) + total) % total;
     const pos = seatPosition(relIdx, total);
 
-    const div = document.createElement('div');
+    let div = existingBySeat.get(p.seat);
+    if (!div) {
+      div = document.createElement('div');
+      div.dataset.seat = String(p.seat);
+      div.innerHTML = '<div class="hole-cards"></div><div class="seat-card is-interactive" role="button" tabindex="0" aria-haspopup="dialog"></div>';
+      const cardBtn = div.querySelector('.seat-card');
+      const seatNum = p.seat;
+      const openInfo = (event) => {
+        event.stopPropagation();
+        openSeatPopover(seatNum, cardBtn);
+      };
+      cardBtn.addEventListener('click', openInfo);
+      cardBtn.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          openInfo(event);
+        }
+      });
+      wrap.appendChild(div);
+    }
+
     div.className = 'seat' + (p.folded ? ' folded-seat' : '') +
       (p.seat === state.turnSeat && !p.folded ? ' active-turn' : '') +
       (winnerSeats.has(p.seat) ? ' winner-seat' : '') +
-      (p.connected ? '' : ' offline');
-    div.dataset.seat = p.seat;
-    if (pos.y > 70) div.classList.add('lower-wing');
-    if (pos.y < 20 && pos.x > 30 && pos.x < 70) div.classList.add('top-seat');
+      (p.connected ? '' : ' offline') +
+      (pos.y > 70 ? ' lower-wing' : '') +
+      (pos.y < 20 && pos.x > 30 && pos.x < 70 ? ' top-seat' : '');
+    div.style.left = pos.x + '%';
+    div.style.top = pos.y + '%';
 
-    div.innerHTML = `
-      <div class="hole-cards"></div>
-      <div class="seat-card">${seatCardHtml(p, false)}</div>
-    `;
+    // 复用席位节点与已解码头像，仅在卡片内容实际变化时更新，避免每帧重绘闪烁。
+    const cardBtn = div.querySelector('.seat-card');
+    const cardHtml = seatCardHtml(p, false);
+    if (cardBtn._cardHtml !== cardHtml) {
+      cardBtn._cardHtml = cardHtml;
+      const prevImg = cardBtn.querySelector('.avatar-img');
+      const prevSrc = prevImg ? prevImg.getAttribute('src') : '';
+      const nextSrc = avatarPng(p.seat);
+      cardBtn.innerHTML = cardHtml;
+      if (prevImg && prevSrc === nextSrc) {
+        const nextImg = cardBtn.querySelector('.avatar-img');
+        if (nextImg) nextImg.replaceWith(prevImg);
+      }
+    }
+    cardBtn.setAttribute('aria-label', `${p.name}，筹码 ${p.chips}，点击查看详情`);
 
     // 仅用服务端公开的 holeCount 画牌背；牌面仍只在 revealed 后读取 p.hole，绝不推测底牌。
     const holeDiv = div.querySelector('.hole-cards');
+    let nextHoleSig = 'none';
     if (p.shownCards && p.shownCards.length) {
-      // 自愿公开在席位文字与复盘显示，避免顶部牌面覆盖手机页头。
+      nextHoleSig = 'voluntary';
     } else if (p.hole && p.hole.length && state.revealed) {
-      p.hole.forEach((c) => holeDiv.appendChild(cardEl(c, false)));
+      nextHoleSig = 'open:' + p.hole.map((c) => `${c.r}_${c.s}`).join(',');
     } else if (!state.revealed && p.inHand && !p.folded && p.holeCount > 0 &&
         ['preflop', 'flop', 'turn', 'river', 'showdown'].includes(state.stage)) {
-      const count = Math.min(2, Math.max(0, Number(p.holeCount) || 0));
-      holeDiv.classList.add('is-facedown');
-      holeDiv.setAttribute('aria-label', `${count} 张未公开底牌`);
-      for (let i = 0; i < count; i++) {
-        const back = document.createElement('img');
-        back.className = 'card-back';
-        back.src = 'assets/a1/card-back.png';
-        back.alt = '';
-        back.setAttribute('aria-hidden', 'true');
-        holeDiv.appendChild(back);
+      nextHoleSig = 'back:' + Math.min(2, Math.max(0, Number(p.holeCount) || 0));
+    }
+    if (holeDiv._holeSig !== nextHoleSig) {
+      holeDiv._holeSig = nextHoleSig;
+      holeDiv.innerHTML = '';
+      holeDiv.classList.remove('is-facedown');
+      holeDiv.removeAttribute('aria-label');
+      if (nextHoleSig.startsWith('open:')) {
+        p.hole.forEach((c) => holeDiv.appendChild(cardEl(c, false)));
+      } else if (nextHoleSig.startsWith('back:')) {
+        const count = Number(nextHoleSig.slice(5)) || 0;
+        holeDiv.classList.add('is-facedown');
+        holeDiv.setAttribute('aria-label', `${count} 张未公开底牌`);
+        for (let i = 0; i < count; i++) {
+          const back = document.createElement('img');
+          back.className = 'card-back';
+          back.src = 'assets/a1/card-back.png';
+          back.alt = '';
+          back.setAttribute('aria-hidden', 'true');
+          holeDiv.appendChild(back);
+        }
       }
     }
-
-    div.style.left = pos.x + '%';
-    div.style.top = pos.y + '%';
-    wrap.appendChild(div);
-
-    // 房主踢人按钮：在非自己、非已离开的座位上显示
-    if (state.isHost && p.seat !== mySeat && !p.left && (!state.tournament || state.tournament.status==='waiting')) {
-      const kickBtn = document.createElement('button');
-      kickBtn.className = 'kick-btn';
-      kickBtn.textContent = '踢出';
-      kickBtn.onclick = () => {
-        if (confirm('确定将 ' + p.name + ' 移出房间？')) {
-          emitRoomCommand('kick_player', { seat: p.seat }, (res) => {
-            if (!res.ok) flashTip(res.err);
-          }, { key: `kick_player:${p.seat}` });
-        }
-      };
-      div.appendChild(kickBtn);
-    }
+  });
+  existingBySeat.forEach((el, seatNum) => {
+    if (!activeSeats.has(seatNum)) el.remove();
   });
 
   // 坐回按钮（暂离对手座位上的快捷入口）
@@ -762,6 +818,104 @@ function renderSeats() {
         if (!res.ok) flashTip(res.err);
       });
     };
+  });
+}
+
+// ---------------- 对手席位轻量浮层（替代牌桌常驻红色踢出按钮） ----------------
+let seatPopoverSeat = null;
+const seatPopoverEl = document.getElementById('seat-action-popover');
+function closeSeatPopover() {
+  seatPopoverSeat = null;
+  if (!seatPopoverEl) return;
+  seatPopoverEl.classList.add('hidden');
+  seatPopoverEl.innerHTML = '';
+  seatPopoverEl.style.left = '';
+  seatPopoverEl.style.top = '';
+}
+function renderSeatPopoverContent(p) {
+  if (!seatPopoverEl || !p) return;
+  const badge = seatStateBadge(p) || (p.isDealer && state.stage !== 'waiting' ? '庄家' : '在座');
+  const canKick = !!(state.isHost && p.seat !== mySeat && !p.left && (!state.tournament || state.tournament.status === 'waiting'));
+  const balanceText = p.frozen ? `可用 ${PokerExplanations.number(p.chips)} · 冻结 ${PokerExplanations.number(p.frozen)}` : `筹码 ${PokerExplanations.number(p.chips)}`;
+  seatPopoverEl.innerHTML = `
+    <div class="seat-popover-head">
+      <img class="seat-popover-avatar" src="${avatarPng(p.seat)}" alt="" />
+      <div class="seat-popover-meta">
+        <strong>${escapeHtml(p.name)}</strong>
+        <span>${p.seat + 1}号位 · ${badge}</span>
+      </div>
+      <button type="button" class="seat-popover-close" aria-label="关闭玩家信息">×</button>
+    </div>
+    <div class="seat-popover-stats">${balanceText}${p.roundBet > 0 ? ` · 本街已投 ${PokerExplanations.number(p.roundBet)}` : ''}</div>
+    ${canKick ? '<div class="seat-popover-actions"><button type="button" class="btn btn-danger btn-small seat-popover-kick">移出房间</button></div>' : ''}
+  `;
+  const closeBtn = seatPopoverEl.querySelector('.seat-popover-close');
+  if (closeBtn) closeBtn.onclick = closeSeatPopover;
+  const kickBtn = seatPopoverEl.querySelector('.seat-popover-kick');
+  if (kickBtn) {
+    kickBtn.onclick = () => {
+      if (confirm('确定将 ' + p.name + ' 移出房间？')) {
+        closeSeatPopover();
+        emitRoomCommand('kick_player', { seat: p.seat }, (res) => {
+          if (!res.ok) flashTip(res.err);
+        }, { key: `kick_player:${p.seat}` });
+      }
+    };
+  }
+}
+function positionSeatPopover(anchorEl) {
+  if (!seatPopoverEl || typeof window === 'undefined') return;
+  const compact = document.getElementById('app-surface')?.classList.contains('compact-game');
+  if (window.innerWidth <= 900 || compact || !anchorEl) {
+    seatPopoverEl.style.left = '';
+    seatPopoverEl.style.top = '';
+    return;
+  }
+  const stageEl = document.getElementById('play-stage');
+  if (!stageEl) return;
+  const stageRect = stageEl.getBoundingClientRect();
+  const cardRect = anchorEl.getBoundingClientRect();
+  const popW = seatPopoverEl.offsetWidth || 236;
+  const popH = seatPopoverEl.offsetHeight || 110;
+  let left = (cardRect.left + cardRect.width / 2) - stageRect.left - popW / 2;
+  left = Math.max(10, Math.min(stageRect.width - popW - 10, left));
+  let top = cardRect.bottom - stageRect.top + 10;
+  if (top + popH > stageRect.height - 10) {
+    top = Math.max(10, cardRect.top - stageRect.top - popH - 10);
+  }
+  seatPopoverEl.style.left = `${Math.round(left)}px`;
+  seatPopoverEl.style.top = `${Math.round(top)}px`;
+}
+function openSeatPopover(seat, anchorEl) {
+  if (!state || !seatPopoverEl) return;
+  if (seatPopoverSeat === seat && !seatPopoverEl.classList.contains('hidden')) {
+    closeSeatPopover();
+    return;
+  }
+  const p = state.players.find((item) => item.seat === seat);
+  if (!p) { closeSeatPopover(); return; }
+  if (typeof closeMenu === 'function') closeMenu();
+  if (typeof closeRoomInfo === 'function') closeRoomInfo();
+  seatPopoverSeat = seat;
+  renderSeatPopoverContent(p);
+  seatPopoverEl.classList.remove('hidden');
+  positionSeatPopover(anchorEl);
+}
+function syncSeatPopover() {
+  if (seatPopoverSeat === null || !seatPopoverEl || seatPopoverEl.classList.contains('hidden')) return;
+  const p = state?.players?.find((item) => item.seat === seatPopoverSeat && !item.left);
+  if (!p) { closeSeatPopover(); return; }
+  renderSeatPopoverContent(p);
+  const anchorEl = document.querySelector(`#seats .seat[data-seat="${seatPopoverSeat}"] .seat-card`);
+  positionSeatPopover(anchorEl);
+}
+if (seatPopoverEl) {
+  document.addEventListener('click', (event) => {
+    if (seatPopoverEl.classList.contains('hidden')) return;
+    if (!seatPopoverEl.contains(event.target) && !event.target.closest('#seats .seat-card')) closeSeatPopover();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !seatPopoverEl.classList.contains('hidden')) closeSeatPopover();
   });
 }
 
@@ -775,8 +929,9 @@ function renderHeroSeat(me) {
   const isTurn = me.seat === state.turnSeat && !me.folded &&
     ['preflop', 'flop', 'turn', 'river'].includes(state.stage);
   const stateBadge = seatStateBadge(me);
+  const canEditIdentity = state.stage === 'waiting' && state.handNumber === 0;
   box.innerHTML = `
-    <div class="seat-card me-seat${isTurn ? ' is-current' : ''}${me.folded ? ' folded-seat' : ''}${winnerSeats.has(me.seat) ? ' winner-seat' : ''}">
+    <div class="seat-card me-seat${isTurn ? ' is-current' : ''}${me.folded ? ' folded-seat' : ''}${winnerSeats.has(me.seat) ? ' winner-seat' : ''}${canEditIdentity ? ' can-edit-identity' : ''}"${canEditIdentity ? ' role="button" tabindex="0" title="点击更换头像或座位"' : ''}>
       ${me.isDealer && state.stage !== 'waiting' ? '<span class="dealer-badge" title="庄家">D</span>' : ''}
       <img class="avatar-img" src="${avatarPng(me.seat)}" alt="我的头像" />${squidMarkHtml(me)}
       <div class="seat-copy">
@@ -786,6 +941,19 @@ function renderHeroSeat(me) {
       ${stateBadge ? `<span class="state-badge" data-state="${stateBadge}">${stateBadge}</span>` : ''}
     </div>
   `;
+  if (canEditIdentity) {
+    const heroCard = box.querySelector('.me-seat');
+    const toggleIdentity = () => {
+      const panel = document.getElementById('identity-controls');
+      if (panel && !panel.classList.contains('hidden')) panel.open = !panel.open;
+    };
+    if (heroCard) {
+      heroCard.addEventListener('click', toggleIdentity);
+      heroCard.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleIdentity(); }
+      });
+    }
+  }
 }
 
 /** 下注筹码定位（归属优先，运行时 DOM 实测，任何断点自适应）：
@@ -931,12 +1099,32 @@ function renderBets() {
   });
 }
 
-// 视口变化后按新布局重新定位（同时重排席位与筹码，避免跨断点缩放残留旧坐标）
+// 视口变化后按新布局重新定位（同步支持 ResizeObserver 即时重排，避免跨断点缩放残留旧坐标）
 let betResizeTimer = null;
+function scheduleTableLayoutSync() {
+  if (!state) return;
+  renderSeats();
+  renderBets();
+  if (raiseOpen && typeof positionRaisePanel === 'function') positionRaisePanel();
+  if (typeof syncSeatPopover === 'function') syncSeatPopover();
+}
 window.addEventListener('resize', () => {
   clearTimeout(betResizeTimer);
-  betResizeTimer = setTimeout(() => { if (state) { renderSeats(); renderBets(); } }, 150);
+  betResizeTimer = setTimeout(scheduleTableLayoutSync, 60);
 });
+if (typeof ResizeObserver === 'function') {
+  const tableObsEl = document.getElementById('table');
+  if (tableObsEl) {
+    let layoutRaf = 0;
+    new ResizeObserver(() => {
+      if (!state || layoutRaf) return;
+      layoutRaf = requestAnimationFrame(() => {
+        layoutRaf = 0;
+        scheduleTableLayoutSync();
+      });
+    }).observe(tableObsEl);
+  }
+}
 
 const renderCommunityCards = createCommunityRenderer({ onDeal: () => sfx.deal() });
 function renderCommunity() { renderCommunityCards(state); }
@@ -1228,12 +1416,15 @@ function openAllInConfirmation(type) {
   updateActionBar(me);
   document.getElementById('raise-panel').classList.remove('hidden');
   document.getElementById('action-bar').classList.add('raising');
+  const heroDock = document.getElementById('hero-dock');
+  if (heroDock && heroDock.classList) heroDock.classList.add('is-raising');
+  if (typeof positionRaisePanel === 'function') positionRaisePanel();
   document.getElementById('btn-raise-confirm').focus();
 }
 
 /** 加注按钮：点击展开 Raise Controller 面板，面板内取消或确认。
- *  .raising 同时挂到 action-bar 上：手机端据此收起四个主按钮并显示遮罩
- *  （PC 无对应样式规则）；点遮罩等同取消。 */
+ *  .raising 同时挂到 action-bar 上，.is-raising 挂到 hero-dock 以便隐藏同级提示语；
+ *  桌面端锚定在操作栏上方右侧（避开底牌与右侧日志栏），手机端底部抽屉弹出。 */
 function onRaiseToggleClick() {
   const me = state && state.players ? state.players[mySeat] : null;
   const currentContext = raiseContextKey(me);
@@ -1249,7 +1440,10 @@ function onRaiseToggleClick() {
   updateActionBar(me);
   document.getElementById('raise-panel').classList.remove('hidden');
   document.getElementById('action-bar').classList.add('raising');
+  const heroDock = document.getElementById('hero-dock');
+  if (heroDock && heroDock.classList) heroDock.classList.add('is-raising');
   document.getElementById('btn-toggle-raise').classList.add('is-active');
+  if (typeof positionRaisePanel === 'function') positionRaisePanel();
 }
 function hideRaisePanel() {
   const wasAllIn = !!allInIntent;
@@ -1265,9 +1459,62 @@ function hideRaisePanel() {
   }
   document.getElementById('raise-panel').classList.add('hidden');
   document.getElementById('action-bar').classList.remove('raising');
+  const heroDock = document.getElementById('hero-dock');
+  if (heroDock && heroDock.classList) heroDock.classList.remove('is-raising');
   document.getElementById('raise-panel').style.bottom = ''; // 清键盘兜底偏移
   const toggle = document.getElementById('btn-toggle-raise');
   if (toggle) toggle.classList.remove('is-active');
+}
+function positionRaisePanel() {
+  if (typeof window === 'undefined') return;
+  const panel = document.getElementById('raise-panel');
+  const bar = document.getElementById('action-bar');
+  const stage = document.getElementById('play-stage');
+  if (!panel || !bar || !stage || panel.classList.contains('hidden')) return;
+  if (typeof bar.getBoundingClientRect !== 'function') return;
+  const compact = document.getElementById('app-surface')?.classList.contains('compact-game');
+  if (window.innerWidth <= 900 || compact) {
+    panel.style.removeProperty('--raise-anchor-left');
+    panel.style.removeProperty('--raise-anchor-bottom');
+    panel.style.removeProperty('--raise-arrow-x');
+    return;
+  }
+  const barRect = bar.getBoundingClientRect();
+  const stageRect = stage.getBoundingClientRect();
+  if (!barRect.width || !stageRect.width) return;
+  const triggerId = allInIntent ? (allInIntent.type === 'call' ? 'btn-check-call' : 'btn-allin') : 'btn-toggle-raise';
+  const trigger = document.getElementById(triggerId);
+  const triggerRect = trigger && typeof trigger.getBoundingClientRect === 'function' ? trigger.getBoundingClientRect() : barRect;
+  const panelW = panel.offsetWidth || 312;
+  const cardsEl = document.getElementById('my-cards');
+  const cardsVisible = cardsEl && !cardsEl.classList.contains('hidden');
+  const cardsRect = cardsVisible && typeof cardsEl.getBoundingClientRect === 'function' ? cardsEl.getBoundingClientRect() : null;
+
+  const minInStage = stageRect.left - barRect.left + 8;
+  const maxInStage = stageRect.right - barRect.left - panelW - 6;
+  let left = (triggerRect.left + triggerRect.width / 2) - barRect.left - panelW / 2;
+  let bottomOffset = 12;
+  if (cardsRect && cardsRect.width > 0) {
+    const preferredGap = (cardsRect.right - barRect.left + 28) <= maxInStage ? 28 : 12;
+    const rightOfCards = cardsRect.right - barRect.left + preferredGap;
+    if (rightOfCards <= maxInStage) {
+      left = Math.max(left, rightOfCards);
+    } else {
+      // 极窄桌面窗口（901–960px）：若底牌右侧放不下，优先贴右侧边避免压盖中路公共牌
+      const stageAvailableRight = stageRect.right - cardsRect.right - 12;
+      if (stageAvailableRight >= 280) {
+        left = maxInStage;
+      } else {
+        bottomOffset = Math.max(12, Math.round(barRect.top - cardsRect.top + 10));
+      }
+    }
+  }
+  left = Math.max(minInStage, Math.min(maxInStage, left));
+  const triggerCenterInPanel = (triggerRect.left + triggerRect.width / 2) - (barRect.left + left);
+  const arrowX = Math.max(24, Math.min(panelW - 24, triggerCenterInPanel));
+  panel.style.setProperty('--raise-anchor-left', `${Math.round(left)}px`);
+  panel.style.setProperty('--raise-anchor-bottom', `calc(100% + ${bottomOffset}px)`);
+  panel.style.setProperty('--raise-arrow-x', `${Math.round(arrowX)}px`);
 }
 function cancelRaisePanel() {
   const trigger = allInIntent ? allInIntent.type === 'call' ? 'btn-check-call' : 'btn-allin' : 'btn-toggle-raise';
@@ -1808,6 +2055,8 @@ function renderNextHandStatus() {
   btn.classList.toggle('hidden', !state.isHost || state.tournament?.status==='finished');
   btn.textContent = paused ? '恢复下一局' : '暂停下一局';
   btn.setAttribute('aria-pressed', String(paused));
+  const roomInfoBtn = document.getElementById('btn-room-info');
+  if (roomInfoBtn && roomInfoBtn.classList) roomInfoBtn.classList.toggle('is-paused', paused);
   document.getElementById('next-hand-status').textContent = state.tournament?.status==='finished'?'锦标赛已结束':isForfeitIntermission() ? forfeitStatus() : (paused ? `下一局已暂停，当前手照常进行${state.tournament?'；升盲时钟继续':''}` : '');
   const settled = ['waiting', 'handover'].includes(state.stage);
   document.getElementById('btn-export-session').disabled = !settled;

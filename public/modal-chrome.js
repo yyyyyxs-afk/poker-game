@@ -86,25 +86,48 @@ function createModalManager({ getOverlays, doc = document, win = window }) {
   return { getTopOpenModal, restoreModalFocus, focusFirstModalControl, isVisibleAndEnabled };
 }
 
-function initHeaderAndPanels({ getState, onRenderChats, doc = document, win = window }) {
+function initHeaderAndPanels({ getState, onRenderChats, onLayoutChange, doc = document, win = window }) {
   const menuBtn = doc.getElementById('btn-menu');
   const menuDropdown = doc.getElementById('menu-dropdown');
+  const roomInfoBtn = doc.getElementById('btn-room-info');
+  const roomInfoPopover = doc.getElementById('room-info-popover');
   function closeMenu() {
     menuDropdown.classList.add('hidden');
     menuBtn.setAttribute('aria-expanded', 'false');
   }
+  function closeRoomInfo() {
+    if (!roomInfoPopover || !roomInfoBtn) return;
+    roomInfoPopover.classList.add('hidden');
+    roomInfoBtn.setAttribute('aria-expanded', 'false');
+  }
   menuBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeRoomInfo();
     const willOpen = menuDropdown.classList.contains('hidden');
     menuDropdown.classList.toggle('hidden', !willOpen);
     menuBtn.setAttribute('aria-expanded', String(willOpen));
   });
+  if (roomInfoBtn && roomInfoPopover) {
+    roomInfoBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeMenu();
+      const willOpen = roomInfoPopover.classList.contains('hidden');
+      roomInfoPopover.classList.toggle('hidden', !willOpen);
+      roomInfoBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+  }
   doc.addEventListener('click', (e) => {
-    if (menuDropdown.classList.contains('hidden')) return;
-    if (!menuDropdown.contains(e.target)) closeMenu();
+    if (!menuDropdown.classList.contains('hidden') && !menuDropdown.contains(e.target)) closeMenu();
+    if (roomInfoPopover && !roomInfoPopover.classList.contains('hidden') &&
+        !roomInfoPopover.contains(e.target) && e.target !== roomInfoBtn && !roomInfoBtn.contains(e.target)) {
+      closeRoomInfo();
+    }
   });
   doc.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeMenu();
+    if (e.key === 'Escape') {
+      closeMenu();
+      closeRoomInfo();
+    }
   });
 
   // 牌局记录 / 好友聊天共用右侧面板，手机端也沿用同一底部抽屉。
@@ -132,6 +155,7 @@ function initHeaderAndPanels({ getState, onRenderChats, doc = document, win = wi
       markChatsSeen();
       onRenderChats();
     }
+    if (typeof onLayoutChange === 'function') onLayoutChange();
   }
 
   logToggleBtn.addEventListener('click', () => {
@@ -179,7 +203,7 @@ function initHeaderAndPanels({ getState, onRenderChats, doc = document, win = wi
     }
   }
 
-  return { menuBtn, closeMenu, setLogCollapsed, setPanelMode, syncChatUnread };
+  return { menuBtn, closeMenu, closeRoomInfo, setLogCollapsed, setPanelMode, syncChatUnread };
 }
 
 if (typeof module !== 'undefined') module.exports = { createModalManager, initHeaderAndPanels };
