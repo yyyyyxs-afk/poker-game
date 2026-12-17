@@ -56,6 +56,9 @@ for (const script of ['audio.js', 'modal-chrome.js', 'table-cards.js', 'lobby-ui
   assert.ok(html.indexOf(`src="${script}"`) >= 0 && html.indexOf(`src="${script}"`) < html.indexOf('src="client.js"'), `前端模块 ${script} 必须在 client.js 之前加载`);
 }
 assert.ok(html.indexOf('href="salon-theme.css"') > html.indexOf('href="style.css"') && html.indexOf('href="mobile-view.css"') > html.indexOf('href="salon-theme.css"'), '视觉主题样式必须位于基础样式之后、手机显示样式之前');
+const salonCss = fs.readFileSync(path.join(root, 'public', 'salon-theme.css'), 'utf8');
+assert.match(salonCss, /#topbar\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*45;/s, '顶栏开启 backdrop-filter 时必须提升层叠上下文，避免下拉菜单被牌桌遮挡');
+assert.match(salonCss, /#conn-overlay\s*\{\s*z-index:\s*95;\s*\}/, '断线/房间关闭遮罩必须高于顶栏和弹窗');
 assert.ok(html.indexOf('href="mobile-view.css"') > html.indexOf('href="style.css"'), '手机显示样式必须在基础样式之后加载');
 assert.ok(client.includes('p.seat === mySeat') && client.includes('0.82'), '自己的下注筹码缺少桌面下沿专用锚点');
 assert.ok(client.includes('me.raiseAllowed !== false') && client.includes('未重新开放加注权'),

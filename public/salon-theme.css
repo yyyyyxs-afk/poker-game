@@ -280,6 +280,8 @@ body {
 }
 
 #topbar {
+  position: relative;
+  z-index: 45;
   background: rgba(13, 19, 22, 0.88);
   border-bottom: 1px solid rgba(214, 190, 134, 0.12);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.28);
@@ -700,6 +702,7 @@ body {
   background: rgba(6, 10, 12, 0.72);
   backdrop-filter: blur(8px);
 }
+#conn-overlay { z-index: 95; }
 #result-card, #session-card, #tournament-card, #rules-card, #settings-card, .conn-card {
   background: linear-gradient(166deg, rgba(28, 37, 41, 0.96) 0%, rgba(16, 22, 25, 0.99) 100%);
   border: 1px solid rgba(214, 190, 134, 0.2);
